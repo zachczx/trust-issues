@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  desktop:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check Rust formatting
+        working-directory: src-tauri
+        run: cargo fmt --check
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 12
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+      # The app has the built frontend inside, so this comes before Rust.
+      - name: Check and build frontend
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          pnpm --dir frontend install --frozen-lockfile
+          pnpm --dir frontend check
+          pnpm --dir frontend build
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      # The tests need no FFmpeg or ImageMagick.
+      - name: Test
+        working-directory: src-tauri
+        run: cargo test --locked --features tauri/custom-protocol
+      - name: Build desktop app
+        working-directory: src-tauri
+        run: cargo build --locked --features tauri/custom-protocol
