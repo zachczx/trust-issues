@@ -42,11 +42,13 @@ impl WindowPlace {
     /// as x, y, width and height.
     pub fn is_reachable(&self, screens: &[(i32, i32, u32, u32)]) -> bool {
         let y = self.y + 16;
-        [self.x + 120, self.x + self.width as i32 - 160].iter().any(|&x| {
-            screens.iter().any(|&(sx, sy, w, h)| {
-                x >= sx && x < sx + w as i32 && y >= sy && y < sy + h as i32
+        [self.x + 120, self.x + self.width as i32 - 160]
+            .iter()
+            .any(|&x| {
+                screens.iter().any(|&(sx, sy, w, h)| {
+                    x >= sx && x < sx + w as i32 && y >= sy && y < sy + h as i32
+                })
             })
-        })
     }
 }
 
@@ -279,7 +281,11 @@ impl Database {
     pub fn get_window_place(&self) -> Option<WindowPlace> {
         let conn = self.conn.lock().unwrap();
         let json: String = conn
-            .query_row("SELECT value FROM settings WHERE key = 'window'", [], |row| row.get(0))
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'window'",
+                [],
+                |row| row.get(0),
+            )
             .optional()
             .ok()??;
         serde_json::from_str(&json).ok()
@@ -610,7 +616,9 @@ impl Database {
         if let Some(search) = q.q.as_deref().filter(|s| !s.trim().is_empty()) {
             bind_values.push(format!("%{}%", search.trim()));
             let idx = bind_values.len();
-            where_clauses.push(format!("(rel_path LIKE ?{idx} OR message LIKE ?{idx} OR code LIKE ?{idx})"));
+            where_clauses.push(format!(
+                "(rel_path LIKE ?{idx} OR message LIKE ?{idx} OR code LIKE ?{idx})"
+            ));
         }
 
         let where_sql = where_clauses.join(" AND ");
@@ -681,7 +689,9 @@ impl Database {
                 row.get::<_, String>(8)?,
             ))
         })?;
-        let mut out = String::from("status,code,folder,ext,media_kind,size_bytes,rel_path,message,checked_at\n");
+        let mut out = String::from(
+            "status,code,folder,ext,media_kind,size_bytes,rel_path,message,checked_at\n",
+        );
         for r in rows {
             let (status, code, folder, ext, kind, size, rel, msg, ts) = r?;
             out.push_str(&format!(
@@ -739,13 +749,26 @@ mod window_tests {
 
     #[test]
     fn a_window_on_a_screen_that_is_gone_is_not_put_back() {
-        let place = WindowPlace { x: -1800, y: 40, width: 1360, height: 840, maximized: false };
+        let place = WindowPlace {
+            x: -1800,
+            y: 40,
+            width: 1360,
+            height: 840,
+            maximized: false,
+        };
         let main = (0, 0, 1920, 1080);
         assert!(place.is_reachable(&[main, (-1920, 0, 1920, 1080)]));
         assert!(!place.is_reachable(&[main]));
         // Half off the left edge, its right end can still be dragged.
         assert!(WindowPlace { x: -600, ..place }.is_reachable(&[main]));
         // Its title bar is above the screen.
-        assert!(!WindowPlace { x: 100, y: -200, ..place }.is_reachable(&[main]));
+        assert!(
+            !WindowPlace {
+                x: 100,
+                y: -200,
+                ..place
+            }
+            .is_reachable(&[main])
+        );
     }
 }

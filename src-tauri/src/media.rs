@@ -1,6 +1,6 @@
 use crate::video::{
-    Container, DecodeLog, MARKS, MARKS_LOG, Manner, Verdict, dv_ends_in_a_picture,
-    is_about_sound, missing_bytes,
+    Container, DecodeLog, MARKS, MARKS_LOG, Manner, Verdict, dv_ends_in_a_picture, is_about_sound,
+    missing_bytes,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -239,8 +239,9 @@ fn classify_ext(ext: &str) -> &'static str {
         ".mpg" | ".mpeg" | ".mpe" | ".m2p" | ".m1v" | ".m2v" | ".vob" | ".evo" | ".tod"
         | ".m2ts" | ".m2t" | ".dv" | ".dif" | ".mxf" | ".wtv" | ".dvr-ms" => "video",
         // Computers, the web and small players.
-        ".wmv" | ".asf" | ".wm" | ".divx" | ".flv" | ".ogv" | ".ogm" | ".rm" | ".rmvb"
-        | ".amv" => "video",
+        ".wmv" | ".asf" | ".wm" | ".divx" | ".flv" | ".ogv" | ".ogm" | ".rm" | ".rmvb" | ".amv" => {
+            "video"
+        }
         _ => "other",
     }
 }
@@ -298,11 +299,7 @@ impl CheckResult {
 
     /// The check the run asked for could not be done, so the file is neither
     /// healthy nor known to be damaged.
-    pub fn unverified(
-        code: &str,
-        message: impl Into<String>,
-        details: serde_json::Value,
-    ) -> Self {
+    pub fn unverified(code: &str, message: impl Into<String>, details: serde_json::Value) -> Self {
         Self {
             status: "unverified".to_string(),
             code: code.to_string(),
@@ -345,7 +342,10 @@ pub fn check_file(path: &Path, ext: &str, size_bytes: u64, cfg: &CheckConfig) ->
     if media_kind == "other" {
         return CheckResult::warn(
             "non_media",
-            format!("Non-media file ({})", if ext.is_empty() { "no ext" } else { ext }),
+            format!(
+                "Non-media file ({})",
+                if ext.is_empty() { "no ext" } else { ext }
+            ),
             json!({ "size_bytes": size_bytes }),
         );
     }
@@ -421,9 +421,16 @@ pub fn check_file(path: &Path, ext: &str, size_bytes: u64, cfg: &CheckConfig) ->
 
     // Tier 2: Full photo pixel decode + video ffprobe & start/end decode
     if media_kind == "photo" {
-        return t1.clone().unless_warned(check_photo_tier2(path, ext, cfg, t1));
+        return t1
+            .clone()
+            .unless_warned(check_photo_tier2(path, ext, cfg, t1));
     }
-    let video = Video { path, ext, size_bytes, cfg };
+    let video = Video {
+        path,
+        ext,
+        size_bytes,
+        cfg,
+    };
     let (t2, probe) = video.check_tier2();
     let t2 = t1.unless_warned(t2);
     if t2.status == "error" || cfg.tier == AuditTier::Tier2 {
@@ -447,7 +454,9 @@ fn check_tier1(file: &mut File, ext: &str, size_bytes: u64, head: &[u8]) -> Chec
         {
             check_video_tier1(file, size_bytes, head, ext)
         }
-        ".mp4" | ".mov" | ".insv" | ".m4v" => check_isobmff_video_tier1(file, size_bytes, head, ext),
+        ".mp4" | ".mov" | ".insv" | ".m4v" => {
+            check_isobmff_video_tier1(file, size_bytes, head, ext)
+        }
         ".heic" | ".avif" => check_heic_tier1(file, size_bytes, head),
         ".psd" => check_psd_tier1(file, size_bytes, head),
         ".mkv" | ".webm" => check_mkv_tier1(head),
@@ -455,7 +464,11 @@ fn check_tier1(file: &mut File, ext: &str, size_bytes: u64, head: &[u8]) -> Chec
             if head.len() >= 12 && &head[0..4] == b"RIFF" && &head[8..12] == b"WEBP" {
                 CheckResult::ok("ok", "Valid WebP header", json!({ "format": "webp" }))
             } else {
-                CheckResult::error("bad_header", "Invalid WebP RIFF header", json!({ "detected": detect_magic(head) }))
+                CheckResult::error(
+                    "bad_header",
+                    "Invalid WebP RIFF header",
+                    json!({ "detected": detect_magic(head) }),
+                )
             }
         }
         _ => {
@@ -486,7 +499,11 @@ fn check_tier1(file: &mut File, ext: &str, size_bytes: u64, head: &[u8]) -> Chec
                     json!({ "detected": detected, "head_hex": hex_prefix(head, 16) }),
                 );
             }
-            CheckResult::ok("ok", format!("Readable {ext} file"), json!({ "detected": detected }))
+            CheckResult::ok(
+                "ok",
+                format!("Readable {ext} file"),
+                json!({ "detected": detected }),
+            )
         }
     }
 }
@@ -497,12 +514,19 @@ fn check_psd_tier1(file: &mut File, size_bytes: u64, head: &[u8]) -> CheckResult
     if head.len() < 26 || &head[0..4] != b"8BPS" {
         return CheckResult::error(
             "bad_header",
-            format!("Invalid Photoshop header (looks like {})", detect_magic(head)),
+            format!(
+                "Invalid Photoshop header (looks like {})",
+                detect_magic(head)
+            ),
             json!({ "detected": detect_magic(head) }),
         );
     }
     match psd_missing_bytes(file, size_bytes, head) {
-        Ok(0) => CheckResult::ok("ok", "Valid Photoshop file structure", json!({ "format": "psd" })),
+        Ok(0) => CheckResult::ok(
+            "ok",
+            "Valid Photoshop file structure",
+            json!({ "format": "psd" }),
+        ),
         Ok(missing) => CheckResult::error(
             "truncated_psd",
             format!("Photoshop file is cut short by at least {missing} bytes"),
@@ -559,10 +583,7 @@ fn check_jpeg_tier1(file: &mut File, size_bytes: u64, head: &[u8]) -> CheckResul
     if head.len() < 3 || head[0] != 0xFF || head[1] != 0xD8 || head[2] != 0xFF {
         return CheckResult::error(
             "bad_header",
-            format!(
-                "Invalid JPEG header (looks like {})",
-                detect_magic(head)
-            ),
+            format!("Invalid JPEG header (looks like {})", detect_magic(head)),
             json!({ "detected": detect_magic(head), "head_hex": hex_prefix(head, 16) }),
         );
     }
@@ -587,7 +608,11 @@ fn check_jpeg_tier1(file: &mut File, size_bytes: u64, head: &[u8]) -> CheckResul
     }
 
     if end >= 2 && tail[end - 2] == 0xFF && tail[end - 1] == 0xD9 {
-        return CheckResult::ok("ok", "Valid JPEG SOI + EOI markers", json!({ "format": "jpeg" }));
+        return CheckResult::ok(
+            "ok",
+            "Valid JPEG SOI + EOI markers",
+            json!({ "format": "jpeg" }),
+        );
     }
 
     // Motion photos (Pixel/Samsung) append an MP4 container after FF D9.
@@ -637,10 +662,20 @@ fn check_png_tier1(file: &mut File, size_bytes: u64, head: &[u8]) -> CheckResult
     let tail_len = 128.min(size_bytes as usize);
     let tail = match read_slice(file, size_bytes - tail_len as u64, tail_len) {
         Ok(t) => t,
-        Err(e) => return CheckResult::error("io_error", format!("Read error at PNG tail: {e}"), json!({})),
+        Err(e) => {
+            return CheckResult::error(
+                "io_error",
+                format!("Read error at PNG tail: {e}"),
+                json!({}),
+            );
+        }
     };
     if contains_subslice(&tail, b"IEND") {
-        CheckResult::ok("ok", "Valid PNG signature + IEND chunk", json!({ "format": "png" }))
+        CheckResult::ok(
+            "ok",
+            "Valid PNG signature + IEND chunk",
+            json!({ "format": "png" }),
+        )
     } else {
         CheckResult::error(
             "truncated_png",
@@ -660,7 +695,11 @@ fn check_gif_tier1(file: &mut File, size_bytes: u64, head: &[u8]) -> CheckResult
     }
     let tail = read_slice(file, size_bytes - 1, 1).unwrap_or_default();
     if tail.first() == Some(&0x3B) {
-        CheckResult::ok("ok", "Valid GIF header + trailer", json!({ "format": "gif" }))
+        CheckResult::ok(
+            "ok",
+            "Valid GIF header + trailer",
+            json!({ "format": "gif" }),
+        )
     } else {
         CheckResult::warn("truncated_gif", "GIF missing 0x3B trailer byte", json!({}))
     }
@@ -670,7 +709,11 @@ fn check_tiff_tier1(head: &[u8], ext: &str) -> CheckResult {
     if head.len() >= 4
         && (&head[0..4] == b"II*\0" || &head[0..4] == b"MM\0*" || &head[0..4] == b"II+\0")
     {
-        CheckResult::ok("ok", format!("Valid TIFF/RAW header ({ext})"), json!({ "format": ext }))
+        CheckResult::ok(
+            "ok",
+            format!("Valid TIFF/RAW header ({ext})"),
+            json!({ "format": ext }),
+        )
     } else {
         CheckResult::error(
             "bad_header",
@@ -687,7 +730,11 @@ fn check_video_tier1(file: &mut File, size_bytes: u64, head: &[u8], ext: &str) -
         let details = json!({ "detected": detected, "head_hex": hex_prefix(head, 16) });
         // A recording can start with a stray piece, but not with nothing or a web page.
         if detected != "unknown binary" || is_all_zero(&head[..head.len().min(16)]) {
-            let looks = if detected == "unknown binary" { "blank at the start" } else { detected };
+            let looks = if detected == "unknown binary" {
+                "blank at the start"
+            } else {
+                detected
+            };
             return CheckResult::error(
                 "bad_header",
                 format!("Invalid {ext} header (looks like {looks})"),
@@ -706,9 +753,8 @@ fn check_video_tier1(file: &mut File, size_bytes: u64, head: &[u8], ext: &str) -
 
     let details = json!({ "detected": container.name() });
     let missing = match missing_bytes(file, size_bytes, head, container) {
-        Ok(0) if container == Container::Dv => {
-            dv_ends_in_a_picture(file, size_bytes, head).map(|whole| if whole { 0 } else { u64::MAX })
-        }
+        Ok(0) if container == Container::Dv => dv_ends_in_a_picture(file, size_bytes, head)
+            .map(|whole| if whole { 0 } else { u64::MAX }),
         missing => missing,
     };
     match missing {
@@ -743,7 +789,11 @@ fn amount(bytes: u64) -> String {
 
 fn check_mkv_tier1(head: &[u8]) -> CheckResult {
     if head.len() >= 4 && head[0..4] == [0x1A, 0x45, 0xDF, 0xA3] {
-        CheckResult::ok("ok", "Valid Matroska/EBML header", json!({ "format": "mkv" }))
+        CheckResult::ok(
+            "ok",
+            "Valid Matroska/EBML header",
+            json!({ "format": "mkv" }),
+        )
     } else {
         CheckResult::error(
             "bad_header",
@@ -754,7 +804,10 @@ fn check_mkv_tier1(head: &[u8]) -> CheckResult {
 }
 
 /// Walks top-level ISO BMFF boxes using Seek (reads only box headers, even for multi-GB MP4/MOV/INSV).
-fn walk_isobmff_boxes(file: &mut File, size_bytes: u64) -> Result<(Vec<String>, bool, String), String> {
+fn walk_isobmff_boxes(
+    file: &mut File,
+    size_bytes: u64,
+) -> Result<(Vec<String>, bool, String), String> {
     let mut offset: u64 = 0;
     let mut boxes = Vec::new();
     let mut truncated = false;
@@ -805,7 +858,9 @@ fn walk_isobmff_boxes(file: &mut File, size_bytes: u64) -> Result<(Vec<String>, 
             if boxes.iter().any(|b| b == "moov") {
                 break;
             }
-            return Err(format!("invalid box size {box_size} for '{box_type}' at offset {offset}"));
+            return Err(format!(
+                "invalid box size {box_size} for '{box_type}' at offset {offset}"
+            ));
         }
 
         if box_type == "ftyp" && to_read >= 12 {
@@ -823,7 +878,12 @@ fn walk_isobmff_boxes(file: &mut File, size_bytes: u64) -> Result<(Vec<String>, 
     Ok((boxes, truncated, brand))
 }
 
-fn check_isobmff_video_tier1(file: &mut File, size_bytes: u64, head: &[u8], ext: &str) -> CheckResult {
+fn check_isobmff_video_tier1(
+    file: &mut File,
+    size_bytes: u64,
+    head: &[u8],
+    ext: &str,
+) -> CheckResult {
     match walk_isobmff_boxes(file, size_bytes) {
         Ok((boxes, truncated, brand)) => {
             let has_ftyp = boxes.iter().any(|b| b == "ftyp");
@@ -833,7 +893,10 @@ fn check_isobmff_video_tier1(file: &mut File, size_bytes: u64, head: &[u8], ext:
             if !has_ftyp && !has_moov {
                 return CheckResult::error(
                     "bad_header",
-                    format!("Not a valid MP4/MOV container (looks like {})", detect_magic(head)),
+                    format!(
+                        "Not a valid MP4/MOV container (looks like {})",
+                        detect_magic(head)
+                    ),
                     json!({ "detected": detect_magic(head), "boxes": boxes }),
                 );
             }
@@ -880,7 +943,10 @@ fn check_heic_tier1(file: &mut File, size_bytes: u64, head: &[u8]) -> CheckResul
             if !has_ftyp {
                 return CheckResult::error(
                     "bad_header",
-                    format!("Invalid HEIC/AVIF container (looks like {})", detect_magic(head)),
+                    format!(
+                        "Invalid HEIC/AVIF container (looks like {})",
+                        detect_magic(head)
+                    ),
                     json!({ "detected": detect_magic(head) }),
                 );
             }
@@ -951,56 +1017,67 @@ fn check_photo_tier2(path: &Path, ext: &str, cfg: &CheckConfig, t1: CheckResult)
     let ext = usual_ext(ext);
     match ext {
         ".jpg" => check_jpeg_pixels(path),
-        ".png" | ".gif" | ".tif" | ".webp" | ".bmp" | ".tga" | ".ico" | ".pnm" => match open_image(path, ext) {
-            Ok(img) => {
-                let (w, h) = (img.width(), img.height());
-                if w == 0 || h == 0 {
-                    return CheckResult::error(
-                        "decode_error",
-                        "Decoded image has 0x0 dimensions",
-                        json!({}),
-                    );
+        ".png" | ".gif" | ".tif" | ".webp" | ".bmp" | ".tga" | ".ico" | ".pnm" => {
+            match open_image(path, ext) {
+                Ok(img) => {
+                    let (w, h) = (img.width(), img.height());
+                    if w == 0 || h == 0 {
+                        return CheckResult::error(
+                            "decode_error",
+                            "Decoded image has 0x0 dimensions",
+                            json!({}),
+                        );
+                    }
+                    // Only PNG carries checksums. The others can decode to a wrong picture.
+                    let note = if ext == ".png" {
+                        ""
+                    } else {
+                        "; this format cannot show damage inside the picture"
+                    };
+                    CheckResult::ok(
+                        "ok",
+                        format!("Full pixel decode OK ({w}×{h}){note}"),
+                        json!({ "width": w, "height": h, "detects_pixel_damage": ext == ".png" }),
+                    )
                 }
-                // Only PNG carries checksums. The others can decode to a wrong picture.
-                let note = if ext == ".png" {
-                    ""
-                } else {
-                    "; this format cannot show damage inside the picture"
-                };
-                CheckResult::ok(
-                    "ok",
-                    format!("Full pixel decode OK ({w}×{h}){note}"),
-                    json!({ "width": w, "height": h, "detects_pixel_damage": ext == ".png" }),
-                )
+                // ImageMagick knows more kinds of these, such as a TIFF in CMYK.
+                Err(image::ImageError::Unsupported(_) | image::ImageError::Limits(_))
+                    if cfg.tools.magick =>
+                {
+                    check_with_magick(path)
+                }
+                Err(e @ (image::ImageError::Unsupported(_) | image::ImageError::Limits(_))) => {
+                    CheckResult::unverified(
+                        "unsupported_format",
+                        format!("This kind of image cannot be decoded here: {e}"),
+                        json!({ "error": e.to_string() }),
+                    )
+                }
+                Err(e) => CheckResult::error(
+                    "decode_error",
+                    format!("Image pixel decode failed: {e}"),
+                    json!({ "error": e.to_string(), "tier1_code": t1.code }),
+                ),
             }
-            // ImageMagick knows more kinds of these, such as a TIFF in CMYK.
-            Err(image::ImageError::Unsupported(_) | image::ImageError::Limits(_)) if cfg.tools.magick => {
-                check_with_magick(path)
-            }
-            Err(e @ (image::ImageError::Unsupported(_) | image::ImageError::Limits(_))) => {
-                CheckResult::unverified(
-                    "unsupported_format",
-                    format!("This kind of image cannot be decoded here: {e}"),
-                    json!({ "error": e.to_string() }),
-                )
-            }
-            Err(e) => CheckResult::error(
-                "decode_error",
-                format!("Image pixel decode failed: {e}"),
-                json!({ "error": e.to_string(), "tier1_code": t1.code }),
-            ),
-        },
+        }
         _ if cfg.tools.magick => check_with_magick(path),
         ".heic" | ".avif" => {
             let p = path.to_string_lossy();
             if cfg.tools.ffmpeg {
-                match run_tool_output("ffmpeg", &["-v", "error", "-i", &p, "-frames:v", "1", "-f", "null", "-"]) {
+                match run_tool_output(
+                    "ffmpeg",
+                    &["-v", "error", "-i", &p, "-frames:v", "1", "-f", "null", "-"],
+                ) {
                     Ok(out) if out.status.success() => {
                         CheckResult::ok("ok", "FFmpeg single-frame decode OK", json!({}))
                     }
                     Ok(out) => {
                         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                        CheckResult::error("decode_error", format!("FFmpeg decode failed: {}", first_line(&err)), json!({ "stderr": err }))
+                        CheckResult::error(
+                            "decode_error",
+                            format!("FFmpeg decode failed: {}", first_line(&err)),
+                            json!({ "stderr": err }),
+                        )
                     }
                     Err(e) => tool_failed("ffmpeg", &e),
                 }
@@ -1035,7 +1112,10 @@ fn open_image(path: &Path, usual_ext: &str) -> image::ImageResult<image::Dynamic
 /// `-regard-warnings` fails on damage that it could work around.
 fn check_with_magick(path: &Path) -> CheckResult {
     let p = path.to_string_lossy();
-    match run_tool_output("magick", &["identify", "-regard-warnings", "-format", "%w %h %m\n", &p]) {
+    match run_tool_output(
+        "magick",
+        &["identify", "-regard-warnings", "-format", "%w %h %m\n", &p],
+    ) {
         Ok(out) if out.status.success() => {
             let all = String::from_utf8_lossy(&out.stdout).trim().to_string();
             CheckResult::ok(
@@ -1053,7 +1133,10 @@ fn check_with_magick(path: &Path) -> CheckResult {
             if err.contains("Unsupported file format") || err.contains("no decode delegate") {
                 return CheckResult::unverified(
                     "unsupported_format",
-                    format!("ImageMagick cannot read this kind of image: {}", first_line(&err)),
+                    format!(
+                        "ImageMagick cannot read this kind of image: {}",
+                        first_line(&err)
+                    ),
                     json!({ "stderr": err }),
                 );
             }
@@ -1138,8 +1221,15 @@ impl Video<'_> {
 
     fn probe(&self) -> Result<Probe, CheckResult> {
         let p = self.path.to_string_lossy();
-        let args =
-            ["-v", "error", "-print_format", "json", "-show_format", "-show_streams", &p];
+        let args = [
+            "-v",
+            "error",
+            "-print_format",
+            "json",
+            "-show_format",
+            "-show_streams",
+            &p,
+        ];
         let out = run_tool_output("ffprobe", &args).map_err(|e| tool_failed("ffprobe", &e))?;
         if !out.status.success() {
             let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
@@ -1149,15 +1239,18 @@ impl Video<'_> {
                 json!({ "stderr": err }),
             ));
         }
-        let parsed: serde_json::Value =
-            serde_json::from_str(&String::from_utf8_lossy(&out.stdout)).map_err(|e| {
+        let parsed: serde_json::Value = serde_json::from_str(&String::from_utf8_lossy(&out.stdout))
+            .map_err(|e| {
                 CheckResult::unverified(
                     "tool_error",
                     format!("Only partly checked: ffprobe's answer could not be read ({e})"),
                     json!({ "tool": "ffprobe" }),
                 )
             })?;
-        let streams = parsed["streams"].as_array().map(Vec::as_slice).unwrap_or_default();
+        let streams = parsed["streams"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
         let Some(stream) = streams.iter().find(|s| s["codec_type"] == "video") else {
             if streams.iter().any(|s| s["codec_type"] == "audio") {
                 return Err(CheckResult::warn(
@@ -1173,7 +1266,10 @@ impl Video<'_> {
             ));
         };
         let number = |value: &serde_json::Value| {
-            value.as_str().and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0)
+            value
+                .as_str()
+                .and_then(|s| s.parse::<f64>().ok())
+                .unwrap_or(0.0)
         };
         let fps = stream["avg_frame_rate"]
             .as_str()
@@ -1182,8 +1278,14 @@ impl Video<'_> {
             .filter(|fps| fps.is_finite())
             .unwrap_or(0.0);
         let probe = Probe {
-            format: parsed["format"]["format_name"].as_str().unwrap_or_default().to_string(),
-            codec: stream["codec_name"].as_str().unwrap_or("unknown").to_string(),
+            format: parsed["format"]["format_name"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string(),
+            codec: stream["codec_name"]
+                .as_str()
+                .unwrap_or("unknown")
+                .to_string(),
             width: stream["width"].as_u64().unwrap_or(0),
             height: stream["height"].as_u64().unwrap_or(0),
             duration: number(&parsed["format"]["duration"]),
@@ -1261,7 +1363,11 @@ impl Video<'_> {
             picture if picture > 0.0 => (probe.duration - picture).max(0.0),
             _ => 0.0,
         };
-        let shown = if probe.fps > 0.0 { (3.0 / probe.fps).max(1.5) } else { 1.5 };
+        let shown = if probe.fps > 0.0 {
+            (3.0 / probe.fps).max(1.5)
+        } else {
+            1.5
+        };
         let from = match manner {
             Manner::Silent => format!("-{:.2}", shown + sound_after),
             _ => "-1.5".to_string(),
@@ -1291,7 +1397,9 @@ impl Video<'_> {
         if !self.cfg.tools.ffmpeg || t2.code == "sound_only" {
             return t2;
         }
-        let deeper = self.check_whole(probe.as_ref()).unwrap_or_else(|result| result);
+        let deeper = self
+            .check_whole(probe.as_ref())
+            .unwrap_or_else(|result| result);
         if deeper.status != "ok" {
             return deeper;
         }
@@ -1307,7 +1415,13 @@ impl Video<'_> {
 
     fn check_whole(&self, probe: Option<&Probe>) -> Result<CheckResult, CheckResult> {
         let manner = self.manner(probe);
-        let log = self.decode_with(&["-progress", "pipe:1"], &[], manner, probe, run_ffmpeg_decode)?;
+        let log = self.decode_with(
+            &["-progress", "pipe:1"],
+            &[],
+            manner,
+            probe,
+            run_ffmpeg_decode,
+        )?;
         if manner == Manner::Recording {
             self.judge(&log, true, true, probe)?;
         } else {
@@ -1336,7 +1450,9 @@ impl Video<'_> {
         manner: Manner,
         probe: Option<&Probe>,
     ) -> Result<DecodeLog, CheckResult> {
-        self.decode_with(before, after, manner, probe, |args| run_tool_output("ffmpeg", args))
+        self.decode_with(before, after, manner, probe, |args| {
+            run_tool_output("ffmpeg", args)
+        })
     }
 
     /// Decodes the picture and the sound, and ignores other tracks such as the motion
@@ -1351,9 +1467,21 @@ impl Video<'_> {
     ) -> Result<DecodeLog, CheckResult> {
         let p = self.path.to_string_lossy();
         let marked = manner != Manner::Strict;
-        let mut args = if marked { MARKS_LOG.to_vec() } else { vec!["-v", "error"] };
+        let mut args = if marked {
+            MARKS_LOG.to_vec()
+        } else {
+            vec!["-v", "error"]
+        };
         args.extend(before);
-        args.extend(["-i", &p, "-map", "0:v:0", "-map", "0:a:0?", "-ignore_unknown"]);
+        args.extend([
+            "-i",
+            &p,
+            "-map",
+            "0:v:0",
+            "-map",
+            "0:a:0?",
+            "-ignore_unknown",
+        ]);
         if marked {
             args.extend(MARKS);
         }
@@ -1410,9 +1538,11 @@ impl Video<'_> {
         match log.judge_recording(from_start, to_end) {
             Verdict::Fine => Ok(()),
             Verdict::Damaged(error) => Err(self.damaged("Decode", error, log)),
-            Verdict::NoPicture => {
-                Err(self.damaged("Decode", log.first_error().unwrap_or("no picture found"), log))
-            }
+            Verdict::NoPicture => Err(self.damaged(
+                "Decode",
+                log.first_error().unwrap_or("no picture found"),
+                log,
+            )),
             Verdict::RoughEnd(error) if sound_can_stop && is_about_sound(error) => Ok(()),
             // A DVD holds a film in parts of 1 GB, each of which stops where it is full.
             Verdict::RoughEnd(_)
@@ -1467,7 +1597,9 @@ pub fn detect_magic(head: &[u8]) -> &'static str {
     if head.len() >= 4 && (&head[0..4] == b"II*\0" || &head[0..4] == b"MM\0*") {
         return "TIFF/RAW";
     }
-    if head.len() >= 5 && (&head[0..5] == b"<!DOC" || &head[0..5] == b"<html" || &head[0..5] == b"<HTML") {
+    if head.len() >= 5
+        && (&head[0..5] == b"<!DOC" || &head[0..5] == b"<html" || &head[0..5] == b"<HTML")
+    {
         return "HTML text";
     }
     for (start, name) in [
@@ -1570,28 +1702,42 @@ mod tests {
     #[test]
     fn finds_damage_inside_a_jpeg() {
         let good = noisy_jpeg();
-        assert_eq!(check("a.jpg", &good, AuditTier::Tier2, NO_TOOLS).status, "ok");
+        assert_eq!(
+            check("a.jpg", &good, AuditTier::Tier2, NO_TOOLS).status,
+            "ok"
+        );
         let damaged = check("a.jpg", &blank_middle(good), AuditTier::Tier2, NO_TOOLS);
-        assert_eq!((damaged.status.as_str(), damaged.code.as_str()), ("error", "decode_error"));
+        assert_eq!(
+            (damaged.status.as_str(), damaged.code.as_str()),
+            ("error", "decode_error")
+        );
     }
 
     #[test]
     fn finds_damage_inside_a_png() {
         let good = noisy(ImageFormat::Png);
-        assert_eq!(check("a.png", &good, AuditTier::Tier2, NO_TOOLS).status, "ok");
+        assert_eq!(
+            check("a.png", &good, AuditTier::Tier2, NO_TOOLS).status,
+            "ok"
+        );
         let damaged = check("a.png", &blank_middle(good), AuditTier::Tier2, NO_TOOLS);
         assert_eq!(damaged.code, "decode_error");
     }
 
     #[test]
     fn knows_the_images_an_archive_can_hold() {
-        for ext in [".jfif", ".avif", ".jxl", ".psd", ".tga", ".dng", ".cr3", ".raf", ".x3f"] {
+        for ext in [
+            ".jfif", ".avif", ".jxl", ".psd", ".tga", ".dng", ".cr3", ".raf", ".x3f",
+        ] {
             assert_eq!(classify_ext(ext), "photo", "{ext}");
         }
         assert_eq!(classify_ext(".txt"), "other");
 
         let damaged = blank_middle(noisy_jpeg());
-        assert_eq!(check("a.jfif", &damaged, AuditTier::Tier2, NO_TOOLS).status, "error");
+        assert_eq!(
+            check("a.jfif", &damaged, AuditTier::Tier2, NO_TOOLS).status,
+            "error"
+        );
         for (name, format) in [
             ("a.bmp", ImageFormat::Bmp),
             ("a.tga", ImageFormat::Tga),
@@ -1599,50 +1745,87 @@ mod tests {
         ] {
             let good = noisy(format);
             let cut = &good[..good.len() / 2];
-            assert_eq!(check(name, &good, AuditTier::Tier2, NO_TOOLS).status, "ok", "{name}");
-            assert_eq!(check(name, cut, AuditTier::Tier2, NO_TOOLS).status, "error", "{name}");
+            assert_eq!(
+                check(name, &good, AuditTier::Tier2, NO_TOOLS).status,
+                "ok",
+                "{name}"
+            );
+            assert_eq!(
+                check(name, cut, AuditTier::Tier2, NO_TOOLS).status,
+                "error",
+                "{name}"
+            );
         }
         // Nothing here can read these, and that is said.
         let raw = check("a.x3f", &[7; 4096], AuditTier::Tier2, NO_TOOLS);
-        assert_eq!((raw.status.as_str(), raw.code.as_str()), ("unverified", "tool_missing"));
+        assert_eq!(
+            (raw.status.as_str(), raw.code.as_str()),
+            ("unverified", "tool_missing")
+        );
         let page = check("a.orf", &b"<html>".repeat(400), AuditTier::Tier1, NO_TOOLS);
         assert_eq!(page.code, "bad_header");
     }
 
     #[test]
     fn knows_the_videos_an_archive_can_hold() {
-        for ext in [".3gp", ".mpg", ".vob", ".wmv", ".flv", ".rmvb", ".m2ts", ".dv", ".dvr-ms"] {
+        for ext in [
+            ".3gp", ".mpg", ".vob", ".wmv", ".flv", ".rmvb", ".m2ts", ".dv", ".dvr-ms",
+        ] {
             assert_eq!(classify_ext(ext), "video", "{ext}");
         }
         let tier1 = |name: &str, data: &[u8]| check(name, data, AuditTier::Tier1, NO_TOOLS);
-        assert_eq!(tier1("a.3gp", &container(&[b"ftyp", b"moov", b"mdat"])).status, "ok");
-        assert_eq!(tier1("a.3gp", &container(&[b"ftyp", b"mdat"])).code, "missing_moov");
+        assert_eq!(
+            tier1("a.3gp", &container(&[b"ftyp", b"moov", b"mdat"])).status,
+            "ok"
+        );
+        assert_eq!(
+            tier1("a.3gp", &container(&[b"ftyp", b"mdat"])).code,
+            "missing_moov"
+        );
         let dvd = [&b"\0\0\x01\xBA"[..], &[7; 4096]].concat();
         assert_eq!(tier1("a.vob", &dvd).status, "ok");
         // One that has the name of another kind still plays.
         assert_eq!(tier1("a.wmv", &dvd).status, "ok");
         assert_eq!(tier1("a.mpg", &b"<html>".repeat(400)).status, "error");
-        assert_eq!(tier1("a.mpg", &[&[0; 2048][..], &[7; 2048]].concat()).status, "error");
+        assert_eq!(
+            tier1("a.mpg", &[&[0; 2048][..], &[7; 2048]].concat()).status,
+            "error"
+        );
         assert_eq!(tier1("a.mpg", &[7; 4096]).status, "warn");
-        assert_eq!(check("a.vob", &dvd, AuditTier::Tier2, NO_TOOLS).code, "tool_missing");
+        assert_eq!(
+            check("a.vob", &dvd, AuditTier::Tier2, NO_TOOLS).code,
+            "tool_missing"
+        );
     }
 
     #[test]
     fn tells_video_from_source_code() {
         let mut packets = vec![7; 188 * 400];
-        packets.iter_mut().step_by(188).for_each(|byte| *byte = b'G');
+        packets
+            .iter_mut()
+            .step_by(188)
+            .for_each(|byte| *byte = b'G');
         let code = b"export const answer = 42;\n".repeat(4000);
         let tier1 = |name: &str, data: &[u8]| check(name, data, AuditTier::Tier1, NO_TOOLS);
         assert_eq!(tier1("a.ts", &packets).status, "ok");
         assert_eq!(tier1("a.ts", &code).code, "non_media");
-        assert_eq!(tier1("go.mod", b"module example.com/app\n").code, "non_media");
+        assert_eq!(
+            tier1("go.mod", b"module example.com/app\n").code,
+            "non_media"
+        );
         assert_eq!(tier1("a.mod", &vec![0; 100_000]).code, "all_zero");
     }
 
     #[test]
     fn finds_a_video_that_is_cut_short() {
         let avi = |size: u32, kind: &[u8]| {
-            [b"RIFF", &size.to_le_bytes()[..], kind, &vec![7; size as usize - 4]].concat()
+            [
+                b"RIFF",
+                &size.to_le_bytes()[..],
+                kind,
+                &vec![7; size as usize - 4],
+            ]
+            .concat()
         };
         // Over 1 GB there are more parts in a row.
         let two_parts = [avi(3000, b"AVI "), avi(2000, b"AVIX")].concat();
@@ -1663,7 +1846,10 @@ mod tests {
             let cut = tier1(name, &whole[..whole.len() - 1000]);
             assert_eq!(cut.code, "truncated_video", "{name}");
         }
-        assert_eq!(tier1("a.avi", &two_parts[..4000]).message, "Video is cut short by 1 KB");
+        assert_eq!(
+            tier1("a.avi", &two_parts[..4000]).message,
+            "Video is cut short by 1 KB"
+        );
         // A recorder that lost power never fills in the length.
         let mut unfinished = avi(3000, b"AVI ");
         unfinished[4..8].fill(0);
@@ -1702,23 +1888,39 @@ mod tests {
         let tiff = noisy(ImageFormat::Tiff);
         let result = check("a.tif", &tiff, AuditTier::Tier2, NO_TOOLS);
         assert_eq!(result.status, "ok");
-        assert!(result.message.contains("cannot show damage"), "{}", result.message);
+        assert!(
+            result.message.contains("cannot show damage"),
+            "{}",
+            result.message
+        );
     }
 
     #[test]
     fn a_missing_tool_is_not_a_healthy_file() {
         let video = container(&[b"ftyp", b"moov", b"mdat"]);
         let heic = container(&[b"ftyp", b"meta"]);
-        let only_ffprobe = ToolAvailability { ffprobe: true, ..NO_TOOLS };
-        assert_eq!(check("a.mp4", &video, AuditTier::Tier1, NO_TOOLS).status, "ok");
+        let only_ffprobe = ToolAvailability {
+            ffprobe: true,
+            ..NO_TOOLS
+        };
+        assert_eq!(
+            check("a.mp4", &video, AuditTier::Tier1, NO_TOOLS).status,
+            "ok"
+        );
         for tier in [AuditTier::Tier2, AuditTier::Tier3] {
             for (name, data) in [("a.mp4", &video), ("a.heic", &heic)] {
                 let result = check(name, data, tier, NO_TOOLS);
-                assert_eq!((result.status.as_str(), result.code.as_str()), ("unverified", "tool_missing"));
+                assert_eq!(
+                    (result.status.as_str(), result.code.as_str()),
+                    ("unverified", "tool_missing")
+                );
             }
         }
         // ffprobe may not be installed here, or may reject this file, but it is never healthy.
-        assert_ne!(check("a.mp4", &video, AuditTier::Tier2, only_ffprobe).status, "ok");
+        assert_ne!(
+            check("a.mp4", &video, AuditTier::Tier2, only_ffprobe).status,
+            "ok"
+        );
     }
 
     #[test]

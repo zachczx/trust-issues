@@ -6,7 +6,8 @@ mod test_files;
 mod video;
 
 use crate::db::{
-    AppSettings, Database, FindingsPage, FindingsQuery, FolderProgress, RunLogEntry, RunRecord, WindowPlace,
+    AppSettings, Database, FindingsPage, FindingsQuery, FolderProgress, RunLogEntry, RunRecord,
+    WindowPlace,
 };
 use crate::media::{
     AuditTier, ToolAvailability, detect_magic, hex_prefix, hex_suffix, media_kind, read_slice,
@@ -177,7 +178,11 @@ fn get_run_detail(state: State<'_, AppState>, run_id: String) -> Result<RunDetai
         .db
         .get_folder_progress(&run_id)
         .unwrap_or_default();
-    let logs = state.runner.db.get_run_logs(&run_id, 400).unwrap_or_default();
+    let logs = state
+        .runner
+        .db
+        .get_run_logs(&run_id, 400)
+        .unwrap_or_default();
     Ok(RunDetailResponse { run, folders, logs })
 }
 
@@ -330,11 +335,9 @@ fn resolve_run_path(db: &Database, run_id: &str, rel_path: &str) -> Result<PathB
 
 /// Strictly confines `rel_path` inside `target_root` (read-only access only).
 fn resolve_confined_path(root_str: &str, rel_path: &str) -> Result<PathBuf, String> {
-    let root = std::fs::canonicalize(root_str)
-        .map_err(|e| format!("Invalid target root: {e}"))?;
+    let root = std::fs::canonicalize(root_str).map_err(|e| format!("Invalid target root: {e}"))?;
     let candidate = root.join(rel_path);
-    let canon =
-        std::fs::canonicalize(&candidate).map_err(|e| format!("File not found: {e}"))?;
+    let canon = std::fs::canonicalize(&candidate).map_err(|e| format!("File not found: {e}"))?;
     if !canon.starts_with(&root) {
         return Err("Path outside archive root".to_string());
     }
@@ -370,13 +373,20 @@ fn save_window_place(window: &tauri::Window) {
     let maximized = window.is_maximized().unwrap_or(false);
     let place = if maximized {
         // The size to go back to from maximized is the one from before.
-        db.get_window_place().map(|place| WindowPlace { maximized, ..place })
+        db.get_window_place()
+            .map(|place| WindowPlace { maximized, ..place })
     } else {
         None
     };
     let place = place.or_else(|| {
         let (at, size) = (window.outer_position().ok()?, window.inner_size().ok()?);
-        Some(WindowPlace { x: at.x, y: at.y, width: size.width, height: size.height, maximized })
+        Some(WindowPlace {
+            x: at.x,
+            y: at.y,
+            width: size.width,
+            height: size.height,
+            maximized,
+        })
     });
     if let Some(place) = place {
         let _ = db.save_window_place(&place);
@@ -388,7 +398,14 @@ fn restore_window_place(window: &tauri::WebviewWindow, place: WindowPlace) {
         .available_monitors()
         .unwrap_or_default()
         .iter()
-        .map(|m| (m.position().x, m.position().y, m.size().width, m.size().height))
+        .map(|m| {
+            (
+                m.position().x,
+                m.position().y,
+                m.size().width,
+                m.size().height,
+            )
+        })
         .collect();
     if place.is_reachable(&screens) {
         // The position first, since a screen with another scale changes the size.
@@ -447,7 +464,10 @@ fn handle_preview_protocol(
     let tools = &state.runner.tools;
 
     if media_kind == "photo"
-        && matches!(usual_ext(&ext), ".jpg" | ".png" | ".gif" | ".webp" | ".bmp" | ".avif")
+        && matches!(
+            usual_ext(&ext),
+            ".jpg" | ".png" | ".gif" | ".webp" | ".bmp" | ".avif"
+        )
     {
         if let Ok(bytes) = std::fs::read(&canon) {
             let mime = mime_guess::from_ext(&usual_ext(&ext)[1..]).first_or_octet_stream();
@@ -463,7 +483,10 @@ fn handle_preview_protocol(
     if media_kind == "photo" && tools.magick {
         // The first picture of a file that has several, such as the layers of a PSD.
         let p = format!("{}[0]", canon.to_string_lossy());
-        if let Ok(out) = run_tool_output("magick", &[&p, "-auto-orient", "-resize", "1600x1600>", "jpeg:-"]) {
+        if let Ok(out) = run_tool_output(
+            "magick",
+            &[&p, "-auto-orient", "-resize", "1600x1600>", "jpeg:-"],
+        ) {
             if out.status.success() && !out.stdout.is_empty() {
                 return tauri::http::Response::builder()
                     .status(200)
