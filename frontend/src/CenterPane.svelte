@@ -22,6 +22,8 @@
     searchQuery,
     codeFilter,
     onClearCode,
+    onFindingMenu,
+    onFolderMenu,
     onStartAudit,
     onResumeAudit,
     onStopAudit,
@@ -119,6 +121,36 @@
     if (inventory) return `${formatNumber(inventory.total_files)} files ready`;
     return 'Ready to audit';
   });
+
+  // One row takes the Tab key: the selected one, or else the first.
+  let tabRow = $derived(
+    Math.max(0, findings.findIndex((item) => item.rel_path === selectedFinding?.rel_path))
+  );
+
+  // Arrow keys go from file to file, Enter or Space opens the viewer.
+  function handleRowKey(event, index) {
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      onOpenPreview(findings[index]);
+      return;
+    }
+    const last = findings.length - 1;
+    const next = {
+      ArrowDown: Math.min(last, index + 1),
+      ArrowUp: Math.max(0, index - 1),
+      PageDown: Math.min(last, index + 10),
+      PageUp: Math.max(0, index - 10),
+      Home: 0,
+      End: last,
+    }[event.key];
+    if (next === undefined) return;
+    event.preventDefault();
+    const row = event.currentTarget.parentElement.children[next];
+    row.focus({ preventScroll: true });
+    row.scrollIntoView({ block: 'nearest' });
+    onSelectFinding(findings[next]);
+  }
 
   let subtitleText = $derived.by(() => {
     if (running) {
@@ -234,6 +266,7 @@
               !card.included && 'muted',
             ]}
             onclick={() => onChangeFolderFilter(folderFilter === card.name ? 'all' : card.name)}
+            oncontextmenu={(event) => onFolderMenu(event, card.name)}
           >
             <div class="fc-top">
               <span class="fc-name">{card.name}</span>
@@ -338,11 +371,14 @@
             </tr>
           </thead>
           <tbody>
-            {#each findings as item (item.rel_path)}
+            {#each findings as item, index (item.rel_path)}
               <tr
                 class={[selectedFinding?.rel_path === item.rel_path && 'selected']}
+                tabindex={index === tabRow ? 0 : -1}
                 onclick={() => onSelectFinding(item)}
+                onkeydown={(event) => handleRowKey(event, index)}
                 ondblclick={() => onOpenPreview(item)}
+                oncontextmenu={(event) => onFindingMenu(event, item)}
               >
                 <td>
                   <span class={`pill pill-${item.status}`}>
@@ -351,10 +387,12 @@
                 </td>
                 <td class="code-cell">{codeLabel(item.code)}</td>
                 <td class="path-cell" title={item.rel_path}>
-                  <span class="file-kind">
-                    <Icon name={item.media_kind === 'video' ? 'video' : 'image'} size={15} />
-                  </span>
-                  <span class="path-text">{item.rel_path}</span>
+                  <div class="path-line">
+                    <span class="file-kind">
+                      <Icon name={item.media_kind === 'video' ? 'video' : 'image'} size={15} />
+                    </span>
+                    <span class="path-text">{item.rel_path}</span>
+                  </div>
                 </td>
                 <td class="size-cell tabular">{formatBytes(item.size_bytes)}</td>
                 <td class="msg-cell" title={item.message}>{item.message}</td>
@@ -727,6 +765,15 @@
     cursor: pointer;
   }
 
+  .findings-table tbody tr {
+    /* The heading stays over the first rows. */
+    scroll-margin-top: 36px;
+  }
+
+  .findings-table tbody tr:focus-visible {
+    outline-offset: -3px;
+  }
+
   .findings-table tbody tr:hover {
     background: var(--color-hover);
   }
@@ -742,6 +789,9 @@
 
   .path-cell {
     max-width: 320px;
+  }
+
+  .path-line {
     display: flex;
     align-items: center;
     gap: 6px;

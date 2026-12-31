@@ -28,6 +28,8 @@
     onOpenLogFile,
     onShowFindings,
     onShowSummary,
+    onLogMenu,
+    onRunMenu,
     onRevealFile,
     onCopyText,
   } = $props();
@@ -151,6 +153,7 @@
           verbose={rawLog}
           live={running}
           onOpenFile={onOpenLogFile}
+          onMenu={onLogMenu}
           onShowFindings={(filter) => onShowFindings(filter === 'all' ? 'issues' : filter)}
         />
       {/key}
@@ -247,7 +250,11 @@
         <p class="muted-note">Past audit runs are stored in SQLite off your backup drive.</p>
       {:else}
         {#each recentRuns as run (run.id)}
-          <div class={['hist-card', activeRun?.id === run.id && 'current']}>
+          <div
+            class={['hist-card', activeRun?.id === run.id && 'current']}
+            role="group"
+            oncontextmenu={(event) => onRunMenu(event, run)}
+          >
             <button type="button" class="hist-main" onclick={() => onSelectRun(run.id)}>
               <div class="hist-top">
                 <span class="hist-tier">{tierLabel(run.tier)}</span>

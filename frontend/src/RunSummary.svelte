@@ -217,6 +217,7 @@
     background: transparent;
     color: var(--color-ink);
     overflow: visible;
+    animation: enter-up 150ms cubic-bezier(0, 0, 0, 1);
   }
 
   dialog::backdrop {

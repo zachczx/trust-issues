@@ -14,6 +14,7 @@
     live = false,
     onOpenFile = () => {},
     onShowFindings = () => {},
+    onMenu = () => {},
   } = $props();
 
   let filter = $state('all');
@@ -101,7 +102,7 @@
     onpointerleave={() => (hovering = false)}
   >
     {#each rows as { entry, path, message, code } (entry.id)}
-      <li>
+      <li oncontextmenu={(event) => onMenu(event, { entry, path, message, code })}>
         <span class="log-badge" data-level={entry.level} aria-hidden="true">
           <Icon name={iconFor(entry.level)} size={13} />
         </span>
@@ -141,6 +142,12 @@
     border-radius: var(--radius-button);
     color: var(--color-muted);
     font-weight: 500;
+    transition: border-radius var(--spring-fast);
+  }
+
+  .chip:active {
+    border-radius: var(--radius-pressed);
+    transition-duration: 80ms;
   }
 
   .chip:hover {
@@ -215,6 +222,11 @@
   li:not(.none) {
     content-visibility: auto;
     contain-intrinsic-height: auto 42px;
+  }
+
+  /* The newest line. The ones under it have already arrived. */
+  li:first-child {
+    animation: enter-down 160ms ease-out;
   }
 
   li.none {

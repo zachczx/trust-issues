@@ -6,6 +6,9 @@
   import RightPane from './RightPane.svelte';
   import PhotoViewer from './PhotoViewer.svelte';
   import RunSummary from './RunSummary.svelte';
+  import CommandPalette from './CommandPalette.svelte';
+  import ContextMenu from './ContextMenu.svelte';
+  import { provideContextMenu } from './menu.js';
   import {
     exportCsv,
     getFindings,
@@ -22,7 +25,7 @@
     startRun,
     stopRun,
   } from './bridge.js';
-  import { tierLabel } from './format.js';
+  import { codeLabel, tierLabel } from './format.js';
   import { canPreview, groupByCode, isDrawn } from './summary.js';
 
   let settings = $state({
@@ -67,12 +70,18 @@
   let viewer = $state(null); // { items, index, more }
   let summary = $state(null); // { run, folders, groups, uncounted, pictures }
 
+  let paletteOpen = $state(false);
+  let menu = $state(null); // { x, y, items }
+  provideContextMenu((x, y, items) => (menu = { x, y, items }));
+
   let toastMsg = $state('');
+  let toastId = $state(0);
   let toastTimer = null;
   let pulseParity = $state(0);
 
   function showToast(msg) {
     toastMsg = msg;
+    toastId++;
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => (toastMsg = ''), 3000);
   }
@@ -83,9 +92,13 @@
     document.documentElement.dataset.theme = effective;
   }
 
-  async function cycleTheme() {
-    const order = ['system', 'light', 'dark'];
-    const next = order[(order.indexOf(settings.theme || 'system') + 1) % order.length];
+  const themes = ['system', 'light', 'dark'];
+
+  function cycleTheme() {
+    setTheme(themes[(themes.indexOf(settings.theme || 'system') + 1) % themes.length]);
+  }
+
+  async function setTheme(next) {
     await handleSaveSettings({ ...settings, theme: next });
     showToast(`Theme: ${next}`);
   }
@@ -299,14 +312,22 @@
     }
   }
 
+  let inspectRequest = 0;
   async function handleSelectFinding(item) {
+    if (selectedFinding?.rel_path === item.rel_path && rightTab === 'inspector' && inspectLoading) {
+      return;
+    }
+    const request = ++inspectRequest;
     selectedFinding = item;
     rightTab = 'inspector';
     inspectLoading = true;
     inspectData = null;
+    // Holding an arrow key goes past many files, which are not read on the way.
+    await new Promise((done) => setTimeout(done, 120));
+    if (request !== inspectRequest) return;
     try {
       const data = await inspectFile(item.run_id, item.rel_path);
-      if (selectedFinding?.rel_path !== item.rel_path) return;
+      if (request !== inspectRequest) return;
       inspectData = data;
       if (!item.media_kind) {
         selectedFinding = { ...item, media_kind: data.media_kind, size_bytes: data.size_bytes };
@@ -314,7 +335,7 @@
     } catch (err) {
       showToast(String(err));
     } finally {
-      inspectLoading = false;
+      if (request === inspectRequest) inspectLoading = false;
     }
   }
 
@@ -333,6 +354,237 @@
     } catch {
       showToast('Copy failed');
     }
+  }
+
+  // Where a file of the run on show is, in full.
+  function fullPath(relPath) {
+    return `${(activeRun?.target_root ?? '').replace(/[\\/]+$/, '')}\\${relPath}`;
+  }
+
+  function filterFolder(name) {
+    folderFilter = name;
+    loadFindings();
+  }
+
+  function fileItems(item) {
+    return [
+      { label: 'Reveal in Explorer', action: () => handleRevealFile(item) },
+      { label: 'Copy path', action: () => copyText(fullPath(item.rel_path), 'Path copied') },
+    ];
+  }
+
+  const menuAt = (event, items) => {
+    event.preventDefault();
+    menu = { x: event.clientX, y: event.clientY, items };
+  };
+
+  function findingMenu(event, item) {
+    menuAt(event, [
+      { label: 'Inspect', action: () => handleSelectFinding(item) },
+      { label: 'View picture', disabled: !canPreview(item), action: () => openViewer(item) },
+      { separator: true },
+      ...fileItems(item),
+      { separator: true },
+      {
+        label: `Show only “${codeLabel(item.code)}”`,
+        action: () => showFindings({ status: item.status, code: item.code, folder: folderFilter }),
+      },
+      folderFilter === 'all'
+        ? { label: `Show only ${item.folder}`, action: () => filterFolder(item.folder) }
+        : { label: 'Show all folders', action: () => filterFolder('all') },
+    ]);
+  }
+
+  function folderMenu(event, name) {
+    const known = inventory?.folders?.some((folder) => folder.name === name);
+    menuAt(event, [
+      {
+        label: 'Show only this folder',
+        checked: folderFilter === name,
+        action: () => filterFolder(folderFilter === name ? 'all' : name),
+      },
+      { separator: true },
+      {
+        label: 'Include in the next audit',
+        checked: selectedFolders.includes(name),
+        disabled: snapshot.running || !known,
+        action: () => toggleFolder(name),
+      },
+      {
+        label: 'Audit only this folder next',
+        disabled: snapshot.running || !known,
+        action: () => (selectedFolders = [name]),
+      },
+    ]);
+  }
+
+  function logMenu(event, line) {
+    const copy = { label: 'Copy line', action: () => copyText(line.entry.message, 'Line copied') };
+    if (!line.path) return menuAt(event, [copy]);
+    menuAt(event, [
+      { label: 'Inspect', action: () => openLogFile({ ...line, level: line.entry.level }) },
+      { separator: true },
+      ...fileItems({ run_id: activeRun?.id, rel_path: line.path }),
+      copy,
+    ]);
+  }
+
+  function runMenu(event, run) {
+    menuAt(event, [
+      { label: 'Show this run', action: () => loadRun(run.id) },
+      {
+        label: 'Summary',
+        disabled: snapshot.running || run.status !== 'completed',
+        action: async () => {
+          await loadRun(run.id);
+          openSummary();
+        },
+      },
+      {
+        label: 'Resume',
+        disabled: snapshot.running || run.status !== 'stopped' || run.checked_files >= run.total_files,
+        action: () => handleStartAudit(run.id),
+      },
+      { separator: true },
+      { label: 'Save problems as CSV…', action: () => handleExportCsv(run.id, true) },
+      { label: 'Save every file as CSV…', action: () => handleExportCsv(run.id, false) },
+    ]);
+  }
+
+  function toggleFolder(name) {
+    selectedFolders = selectedFolders.includes(name)
+      ? selectedFolders.filter((f) => f !== name)
+      : [...selectedFolders, name];
+  }
+
+  function focusSearch() {
+    const input = document.querySelector('.search-input');
+    input?.focus();
+    input?.select();
+  }
+
+  const tiers = [
+    ['tier1', 'Structure', 'Ctrl+1'],
+    ['tier2', 'Photos + Probes', 'Ctrl+2'],
+    ['tier3', 'Deep Video', 'Ctrl+4'],
+  ];
+
+  // Everything the window can do, for the palette, in the order of its groups.
+  let commands = $derived.by(() => {
+    const running = snapshot.running;
+    const run = activeRun;
+    const canResume = !running && run?.status === 'stopped' && run.checked_files < run.total_files;
+    return [
+      running
+        ? { id: 'stop', group: 'Audit', label: 'Stop the audit', keys: 'Ctrl+.', run: handleStopAudit }
+        : {
+            id: 'start',
+            group: 'Audit',
+            label: `Start ${tierLabel(selectedTier)}`,
+            detail: !inventory
+              ? 'Choose a backup folder first'
+              : noFolders
+                ? 'Choose at least one folder first'
+                : folderScope,
+            keys: 'Ctrl+Enter',
+            disabled: !inventory || noFolders,
+            run: () => handleStartAudit(null),
+          },
+      ...(canResume
+        ? [{ id: 'resume', group: 'Audit', label: 'Resume this audit', run: () => handleStartAudit(run.id) }]
+        : []),
+      ...tiers.map(([id, label, keys]) => ({
+        id,
+        group: 'Audit',
+        label: `Check depth: ${label}`,
+        detail: selectedTier === id ? 'Chosen' : '',
+        keys,
+        disabled: running,
+        run: () => (selectedTier = id),
+      })),
+      {
+        id: 'folder',
+        group: 'Audit',
+        label: 'Choose the backup folder…',
+        detail: settings.target_root,
+        disabled: running,
+        run: handlePickFolder,
+      },
+      {
+        id: 'refresh',
+        group: 'Audit',
+        label: 'Read the backup folder again',
+        disabled: running || !settings.target_root,
+        run: () => handleRefreshInventory(settings.target_root),
+      },
+      {
+        id: 'summary',
+        group: 'Results',
+        label: 'Open the summary',
+        disabled: running || run?.status !== 'completed',
+        run: openSummary,
+      },
+      ...[
+        ['issues', 'Show everything that needs a look'],
+        ['error', 'Show errors'],
+        ['unverified', 'Show files not fully checked'],
+        ['warn', 'Show warnings'],
+        ['ok', 'Show healthy files'],
+        ['all', 'Show every file'],
+      ].map(([status, label]) => ({
+        id: `show-${status}`,
+        group: 'Results',
+        label,
+        disabled: !run,
+        run: () => showFindings({ status }),
+      })),
+      { id: 'search', group: 'Results', label: 'Search the files', keys: 'Ctrl+F', run: focusSearch },
+      {
+        id: 'csv-issues',
+        group: 'Results',
+        label: 'Save problems as CSV…',
+        disabled: running || !run,
+        run: () => handleExportCsv(run.id, true),
+      },
+      {
+        id: 'csv-all',
+        group: 'Results',
+        label: 'Save every file as CSV…',
+        disabled: running || !run,
+        run: () => handleExportCsv(run.id, false),
+      },
+      {
+        id: 'options',
+        group: 'Window',
+        label: railOpen ? 'Hide audit options' : 'Show audit options',
+        keys: 'Ctrl+B',
+        run: () => (railOpen = !railOpen),
+      },
+      ...[
+        ['log', 'Log'],
+        ['inspector', 'Inspector'],
+        ['history', 'History'],
+      ].map(([id, label]) => ({
+        id: `tab-${id}`,
+        group: 'Window',
+        label: `Go to ${label}`,
+        keys: id === (rightTab === 'log' ? 'inspector' : 'log') ? 'Ctrl+3' : '',
+        run: () => (rightTab = id),
+      })),
+      ...themes.map((theme) => ({
+        id: `theme-${theme}`,
+        group: 'Window',
+        label: theme === 'system' ? 'Theme: same as Windows' : `Theme: ${theme}`,
+        detail: settings.theme === theme ? 'Chosen' : '',
+        run: () => setTheme(theme),
+      })),
+    ];
+  });
+
+  // The web view's own menu has only its commands, such as Reload. A field and
+  // chosen text keep it, for Copy and Paste.
+  function handleContextMenu(event) {
+    if (!event.target.closest?.('input') && !window.getSelection()?.toString()) event.preventDefault();
   }
 
   function startResize(which, e) {
@@ -362,8 +614,17 @@
 
   function handleKeydown(e) {
     // The shortcuts are for the window, not for a dialog over it.
-    if (document.querySelector('dialog[open]')) return;
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') {
+    if (menu || document.querySelector('dialog[open]')) return;
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      paletteOpen = true;
+    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+      e.preventDefault();
+      focusSearch();
+    } else if ((e.ctrlKey || e.metaKey) && e.key === '.' && snapshot.running) {
+      e.preventDefault();
+      handleStopAudit();
+    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') {
       e.preventDefault();
       railOpen = !railOpen;
     } else if ((e.ctrlKey || e.metaKey) && e.key === '3') {
@@ -453,7 +714,7 @@
   });
 </script>
 
-<svelte:window onkeydown={handleKeydown} />
+<svelte:window onkeydown={handleKeydown} oncontextmenu={handleContextMenu} />
 
 <div class={['app-shell', dropActive && 'drop-active']}>
   <header class="topbar">
@@ -469,16 +730,13 @@
       </button>
 
       <div class="mode-switch" role="radiogroup" aria-label="Audit depth">
-        {#each [
-          ['tier1', 'Structure'],
-          ['tier2', 'Photos + Probes'],
-          ['tier3', 'Deep Video'],
-        ] as [id, label]}
+        {#each tiers as [id, label, keys] (id)}
           <button
             type="button"
             role="radio"
             aria-checked={selectedTier === id}
             class={[selectedTier === id && 'selected']}
+            title={`${label} (${keys})`}
             disabled={snapshot.running}
             onclick={() => (selectedTier = id)}
           >
@@ -528,6 +786,17 @@
 
       <button
         type="button"
+        class="palette-trigger"
+        title="Command palette (Ctrl+K)"
+        aria-label="Command palette"
+        onclick={() => (paletteOpen = true)}
+      >
+        <Icon name="search" size={18} />
+        <kbd>Ctrl+K</kbd>
+      </button>
+
+      <button
+        type="button"
         class="icon-button"
         title={`Theme: ${settings.theme} (click to cycle)`}
         onclick={cycleTheme}
@@ -553,11 +822,7 @@
         onPickFolder={handlePickFolder}
         onRefreshInventory={handleRefreshInventory}
         onSaveSettings={handleSaveSettings}
-        onToggleFolder={(name) => {
-          selectedFolders = selectedFolders.includes(name)
-            ? selectedFolders.filter((f) => f !== name)
-            : [...selectedFolders, name];
-        }}
+        onToggleFolder={toggleFolder}
         onSelectAllFolders={() => (selectedFolders = (inventory?.folders || []).map((f) => f.name))}
         onClearFolders={() => (selectedFolders = [])}
       />
@@ -595,6 +860,8 @@
       onExportCsv={handleExportCsv}
       onSelectFinding={handleSelectFinding}
       onOpenPreview={openViewer}
+      onFindingMenu={findingMenu}
+      onFolderMenu={folderMenu}
       onClearCode={() => {
         codeFilter = '';
         loadFindings();
@@ -639,6 +906,8 @@
       onOpenLogFile={openLogFile}
       onShowFindings={(status) => showFindings({ status })}
       onShowSummary={openSummary}
+      onLogMenu={logMenu}
+      onRunMenu={runMenu}
       onRevealFile={handleRevealFile}
       onCopyText={copyText}
     />
@@ -663,14 +932,27 @@
       bind:index={viewer.index}
       more={viewer.more}
       onReveal={handleRevealFile}
-      onCopyPath={(item) => copyText(item.rel_path, 'Path copied')}
+      onCopyPath={(item) => copyText(fullPath(item.rel_path), 'Path copied')}
       onClose={() => (viewer = null)}
     />
   {/if}
 
-  {#if toastMsg}
-    <div class="toast" role="status">{toastMsg}</div>
+  {#if paletteOpen}
+    <CommandPalette {commands} onClose={() => (paletteOpen = false)} />
   {/if}
+
+  {#if menu}
+    <ContextMenu {...menu} onClose={() => (menu = null)} />
+  {/if}
+
+  <!-- A popover, so that it is over the dialogs as well. -->
+  {#key toastId}
+    {#if toastMsg}
+      <div class="toast" role="status" popover="manual" {@attach (el) => el.showPopover()}>
+        {toastMsg}
+      </div>
+    {/if}
+  {/key}
 </div>
 
 <style>
@@ -762,6 +1044,34 @@
   .rail-toggle.active {
     background: var(--color-hover);
     color: var(--color-ink);
+  }
+
+  .palette-trigger {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    height: var(--control);
+    padding: 0 var(--space-2);
+    border-radius: var(--radius-button);
+    color: var(--color-muted);
+    transition:
+      background-color 140ms var(--ease-move),
+      border-radius var(--spring-fast);
+  }
+
+  .palette-trigger:hover {
+    background: var(--color-hover);
+    color: var(--color-ink);
+  }
+
+  .palette-trigger:active {
+    border-radius: var(--radius-pressed);
+  }
+
+  @media (max-width: 1100px) {
+    .palette-trigger kbd {
+      display: none;
+    }
   }
 
   /* Little Taps segmented mode switch */
@@ -910,10 +1220,11 @@
 
   .toast {
     position: fixed;
-    left: 50%;
-    bottom: 22px;
+    inset: auto auto 22px 50%;
     transform: translateX(-50%);
-    z-index: 60;
+    margin: 0;
+    border: 0;
+    animation: enter-up 150ms cubic-bezier(0, 0, 0, 1);
     padding: 8px 16px;
     border-radius: var(--radius-full);
     background: var(--color-toast);

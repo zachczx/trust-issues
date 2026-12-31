@@ -270,6 +270,7 @@
     border: 0;
     background: #0a0f0dfc;
     color: #ecf2ed;
+    animation: enter-fade 130ms ease-out;
   }
 
   .viewer[open] {

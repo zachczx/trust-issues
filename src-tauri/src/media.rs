@@ -1204,6 +1204,26 @@ pub fn detect_magic(head: &[u8]) -> &'static str {
     if head.len() >= 5 && (&head[0..5] == b"<!DOC" || &head[0..5] == b"<html" || &head[0..5] == b"<HTML") {
         return "HTML text";
     }
+    for (start, name) in [
+        (&b"8BPS"[..], "Photoshop"),
+        (b"BM", "BMP"),
+        (b"FUJIFILM", "Fujifilm RAW"),
+        (b"IIRO", "Olympus RAW"),
+        (b"IIRS", "Olympus RAW"),
+        (b"IIU\0", "Panasonic RAW"),
+        (b"FOVb", "Sigma RAW"),
+        (b"II\x1A\0\0\0HEAPCCDR", "Canon RAW"),
+        (b"\x76\x2F\x31\x01", "OpenEXR"),
+        (b"\xFF\x0A", "JPEG XL"),
+        (b"\0\0\0\x0CJXL ", "JPEG XL"),
+        (b"\0\0\0\x0CjP  ", "JPEG 2000"),
+        (b"DDS ", "DDS"),
+        (b"gimp xcf", "GIMP"),
+    ] {
+        if head.starts_with(start) {
+            return name;
+        }
+    }
     if head.len() >= 4 && &head[0..4] == b"%PDF" {
         return "PDF";
     }

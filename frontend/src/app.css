@@ -311,6 +311,71 @@ input:disabled {
   }
 }
 
+/* Overlays move a short way into place. */
+@keyframes enter-up {
+  from {
+    opacity: 0;
+    translate: 0 8px;
+  }
+}
+
+@keyframes enter-down {
+  from {
+    opacity: 0;
+    translate: 0 -6px;
+  }
+}
+
+@keyframes enter-left {
+  from {
+    opacity: 0;
+    translate: -8px 0;
+  }
+}
+
+@keyframes enter-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+dialog::backdrop {
+  animation: enter-fade 130ms ease-out;
+}
+
+/* Contrast themes drop the fills that set these apart. */
+@media (forced-colors: active) {
+  .button,
+  .icon-button,
+  .chip,
+  .rail-toggle,
+  .palette-trigger,
+  .pill,
+  .context-menu,
+  .run-sheet,
+  .modal {
+    border: 1px solid ButtonText;
+  }
+
+  .button.primary:not(:disabled),
+  .palette-item.active,
+  .seg-pill.chosen,
+  .mode-switch button.selected,
+  .chip[aria-pressed='true'],
+  .findings-table tr.selected {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+  }
+
+  .progress-fill,
+  .fc-bar-fill,
+  .bar span span {
+    forced-color-adjust: none;
+    background: Highlight;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

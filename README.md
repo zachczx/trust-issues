@@ -23,6 +23,10 @@ Because you don't truly know your backup is healthy until you check it—without
 - **With ImageMagick:** HEIC, AVIF, JPEG XL, JPEG 2000, Photoshop (`.psd`, `.psb`), GIMP, OpenEXR, HDR, DDS, PCX and camera RAW, such as DNG, CR2, CR3, NEF, ARW, RAF, ORF, RW2, PEF and SRW. Without it these are reported as not fully checked.
 - **What can be missed:** files that are cut short are nearly always found. Damage in the middle is found in JPEG, PNG and most compressed RAW files, but often not in uncompressed ones such as BMP, TIFF, PSD, ORF, RAF and RW2, or in CR3. Sigma X3F cannot be read by current ImageMagick versions, so it is reported as not fully checked.
 
+## Keyboard
+
+`Ctrl+K` lists every command. `Ctrl+Enter` starts an audit and `Ctrl+.` stops it, `Ctrl+B` shows the options, `Ctrl+F` searches the files. In the results, the arrow keys go from file to file and `Enter` opens the viewer. Files, folders, log lines and past audits have a right-click menu.
+
 ## Results
 
 - **Healthy:** the checks of the chosen tier all ran and found nothing wrong. They judge a file on its own, so they cannot notice one that is missing or was replaced by another good file.
