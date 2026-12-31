@@ -352,6 +352,12 @@ fn resolve_db_path() -> PathBuf {
     PathBuf::from("data").join("audit.db")
 }
 
+/// Closes the window without asking, once the page has.
+#[tauri::command]
+fn close_window(window: tauri::WebviewWindow) -> Result<(), String> {
+    window.destroy().map_err(|e| e.to_string())
+}
+
 fn apply_window_theme(app: &AppHandle, theme_pref: &str) {
     if let Some(win) = app.get_webview_window("main") {
         let t = match theme_pref {
@@ -500,6 +506,12 @@ pub fn run() {
                             });
                         }
                         AuditEvent::RunFinished { .. } => {
+                            // The taskbar button flashes until the window is looked at.
+                            if !win.is_focused().unwrap_or(true) {
+                                let _ = win.request_user_attention(Some(
+                                    tauri::UserAttentionType::Informational,
+                                ));
+                            }
                             let _ = win.set_progress_bar(ProgressBarState {
                                 status: Some(ProgressBarStatus::None),
                                 progress: None,
@@ -546,7 +558,17 @@ pub fn run() {
             export_csv_to_path,
             inspect_file,
             reveal_in_explorer,
+            close_window,
         ])
+        // The page asks before an audit is cut off.
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event
+                && window.state::<AppState>().runner.get_snapshot().running
+            {
+                api.prevent_close();
+                let _ = window.emit("close-asked", ());
+            }
+        })
         .run(tauri::generate_context!())
         .expect("error while running Trust Issues");
 }

@@ -175,6 +175,10 @@ kbd {
   background: color-mix(in srgb, var(--color-error-ink) 8%, var(--color-error-surface));
 }
 
+.button.stop:disabled {
+  opacity: 0.6;
+}
+
 .button.stop.large {
   min-height: 48px;
   padding: 0 var(--space-5);

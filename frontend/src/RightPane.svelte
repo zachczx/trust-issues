@@ -8,6 +8,7 @@
     formatDateTime,
     formatDuration,
     formatNumber,
+    formatTimeLeft,
     statusLabel,
     tierLabel,
   } from './format.js';
@@ -16,6 +17,8 @@
   let {
     activeTab,
     snapshot,
+    quietSecs = 0,
+    stopping = false,
     activeRun,
     logs,
     selectedFinding,
@@ -37,6 +40,8 @@
 
   let rawLog = $state(false);
   let running = $derived(snapshot?.running ?? false);
+  // A whole video is decoded in tier 3, which takes minutes for a long one.
+  let slow = $derived(quietSecs >= (snapshot?.tier === 'tier3' ? 600 : 180));
   let paused = $derived(!running && activeRun?.status === 'stopped');
 
   let pct = $derived(
@@ -78,9 +83,11 @@
           <div class={['progress', paused && 'paused']}>
             <div class="progress-step tabular">
               {#if running}
-                {snapshot.eta_secs != null && snapshot.eta_secs > 1
-                  ? `${formatDuration(snapshot.eta_secs)} left`
-                  : `${pct.toFixed(1)}%`}
+                {stopping
+                  ? 'Stopping…'
+                  : snapshot.eta_secs != null
+                    ? formatTimeLeft(snapshot.eta_secs)
+                    : `${Math.floor(pct)}% checked`}
               {:else if activeRun?.status === 'completed'}
                 Audit complete
               {:else if activeRun?.status === 'stopped'}
@@ -127,8 +134,18 @@
           {#if running}
             <div class="run-pace-bar">
               <span>{snapshot.files_per_sec.toFixed(1)} files/s · {snapshot.mb_per_sec.toFixed(1)} MB/s</span>
-              <span>{formatDuration(snapshot.elapsed_secs)} elapsed</span>
+              <span>{formatDuration(snapshot.elapsed_secs + quietSecs)} elapsed</span>
             </div>
+            {#if quietSecs >= 20}
+              <p class={['quiet tabular', slow && 'slow']}>
+                Last file finished {formatDuration(quietSecs)} ago.
+                {#if stopping}
+                  The files being read are finished first.
+                {:else if slow}
+                  A long video can take this long, and so can a drive with trouble reading.
+                {/if}
+              </p>
+            {/if}
           {/if}
         </div>
       {/if}
@@ -495,6 +512,20 @@
     font-size: var(--text-caption);
     line-height: 16px;
     font-variant-numeric: tabular-nums;
+  }
+
+  .quiet {
+    margin: 0 var(--space-4) 10px;
+    color: var(--color-subtle);
+    font-size: var(--text-caption);
+    line-height: 16px;
+  }
+
+  .quiet.slow {
+    margin: 0;
+    padding: var(--space-2) var(--space-4);
+    background: var(--color-warn-surface);
+    color: var(--color-warn-ink);
   }
 
   .log-head {

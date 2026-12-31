@@ -73,6 +73,15 @@ export function onAuditEvent(handler) {
   return listen('audit-event', (event) => handler(event.payload));
 }
 
+// Windows asked to close the window while an audit runs.
+export function onCloseAsked(handler) {
+  return listen('close-asked', handler);
+}
+
+export function closeWindow() {
+  return invoke('close_window');
+}
+
 export function onFolderDrop(onHover, onDrop) {
   return getCurrentWebview().onDragDropEvent((event) => {
     const t = event.payload.type;

@@ -502,6 +502,7 @@ impl AuditRunner {
             );
         }
 
+        let pending_bytes: u64 = pending.iter().map(|f| f.size_bytes).sum();
         let started = Instant::now();
         let checked_counter = Arc::new(AtomicU64::new(initial.checked));
         let ok_counter = Arc::new(AtomicU64::new(initial.ok));
@@ -658,11 +659,12 @@ impl AuditRunner {
                     let fps = s_checked as f64 / elapsed;
                     let mbps = (s_bytes as f64 / (1024.0 * 1024.0)) / elapsed;
                     let remaining = total_files.saturating_sub(checked);
-                    let eta = if fps > 0.05 && remaining > 0 {
-                        Some(remaining as f64 / fps)
-                    } else {
-                        None
-                    };
+                    let eta = time_left(
+                        tier,
+                        elapsed,
+                        (s_checked, remaining),
+                        (s_bytes, pending_bytes.saturating_sub(s_bytes)),
+                    );
                     let snap = ActiveSnapshot {
                         running: true,
                         run_id: Some(run_id_ref.clone()),
@@ -794,6 +796,22 @@ impl AuditRunner {
     }
 }
 
+/// Seconds left, from what is done and what is left in files and in bytes. Past
+/// tier 1 whole files are read, so the slower of the two counts: an archive that
+/// ends with its videos is not nearly done when most of its files are.
+fn time_left(tier: AuditTier, elapsed: f64, files: (u64, u64), bytes: (u64, u64)) -> Option<f64> {
+    // The first files say little about the rest.
+    if elapsed < 10.0 || files.0 < 5 || files.1 == 0 {
+        return None;
+    }
+    let left = |(done, left): (u64, u64)| elapsed * left as f64 / done.max(1) as f64;
+    Some(if tier == AuditTier::Tier1 {
+        left(files)
+    } else {
+        left(files).max(left(bytes))
+    })
+}
+
 fn top_level_folder(rel: &Path) -> String {
     let mut comps = rel.components();
     let first = comps
@@ -874,6 +892,16 @@ mod tests {
             offset: None,
         };
         runner.db.query_findings(run_id, &all).unwrap().items
+    }
+
+    #[test]
+    fn the_time_left_counts_what_is_still_to_read() {
+        // Half the files are done, but the videos that are left are most of the bytes.
+        let (files, bytes) = ((100, 100), (1_000, 99_000));
+        assert_eq!(time_left(AuditTier::Tier1, 20.0, files, bytes), Some(20.0));
+        assert_eq!(time_left(AuditTier::Tier2, 20.0, files, bytes), Some(1980.0));
+        assert_eq!(time_left(AuditTier::Tier2, 5.0, files, bytes), None);
+        assert_eq!(time_left(AuditTier::Tier2, 20.0, (200, 0), (9, 0)), None);
     }
 
     #[test]

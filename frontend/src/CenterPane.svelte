@@ -8,6 +8,7 @@
     inventoryLoading,
     activeRun,
     snapshot,
+    stopping,
     folderProgress,
     findings,
     findingsTotal,
@@ -233,9 +234,9 @@
     <div class="headline-action">
       <div class="action-buttons">
         {#if running}
-          <button class="button stop" type="button" onclick={onStopAudit}>
+          <button class="button stop" type="button" disabled={stopping} onclick={onStopAudit}>
             <Icon name="stop" size={18} />
-            Stop audit
+            {stopping ? 'Stopping…' : 'Stop audit'}
           </button>
         {:else if canResume}
           <button class="button primary" type="button" onclick={() => onResumeAudit(activeRun.id)}>

@@ -6,10 +6,12 @@
   import RightPane from './RightPane.svelte';
   import PhotoViewer from './PhotoViewer.svelte';
   import RunSummary from './RunSummary.svelte';
+  import CloseDialog from './CloseDialog.svelte';
   import CommandPalette from './CommandPalette.svelte';
   import ContextMenu from './ContextMenu.svelte';
   import { provideContextMenu } from './menu.js';
   import {
+    closeWindow,
     exportCsv,
     getFindings,
     getRunDetail,
@@ -17,6 +19,7 @@
     inspectFile,
     listRuns,
     onAuditEvent,
+    onCloseAsked,
     onFolderDrop,
     pickFolder,
     revealInExplorer,
@@ -69,6 +72,20 @@
   let inspectLoading = $state(false);
   let viewer = $state(null); // { items, index, more }
   let summary = $state(null); // { run, folders, groups, uncounted, pictures }
+
+  // When the last file was finished, to tell a long file or a stalled run.
+  let progressAt = $state(0);
+  let now = $state(Date.now());
+  let quietSecs = $derived(snapshot.running ? Math.max(0, (now - progressAt) / 1000) : 0);
+  $effect(() => {
+    if (!snapshot.running) return;
+    now = Date.now();
+    const timer = setInterval(() => (now = Date.now()), 1000);
+    return () => clearInterval(timer);
+  });
+
+  let stopping = $state(false);
+  let closing = $state(''); // 'ask', then 'stop' while the audit stops
 
   let paletteOpen = $state(false);
   let menu = $state(null); // { x, y, items }
@@ -284,6 +301,8 @@
           };
       const run = await startRun(args);
       activeRun = run;
+      stopping = false;
+      progressAt = Date.now();
       summary = null;
       codeFilter = '';
       logs = [];
@@ -299,8 +318,20 @@
   }
 
   async function handleStopAudit() {
-    await stopRun();
-    showToast('Stopping cleanly and saving checkpoint…');
+    if (stopping) return;
+    stopping = true;
+    try {
+      await stopRun();
+    } catch (err) {
+      stopping = false;
+      showToast(String(err));
+    }
+  }
+
+  function stopAndClose() {
+    if (!snapshot.running) return closeWindow();
+    closing = 'stop';
+    handleStopAudit();
   }
 
   async function handleExportCsv(runId, onlyIssues) {
@@ -476,7 +507,7 @@
     const canResume = !running && run?.status === 'stopped' && run.checked_files < run.total_files;
     return [
       running
-        ? { id: 'stop', group: 'Audit', label: 'Stop the audit', keys: 'Ctrl+.', run: handleStopAudit }
+        ? { id: 'stop', group: 'Audit', label: 'Stop the audit', keys: 'Ctrl+.', disabled: stopping, run: handleStopAudit }
         : {
             id: 'start',
             group: 'Audit',
@@ -661,9 +692,13 @@
 
     let unlistenAudit = null;
     let unlistenDrop = null;
+    let unlistenClose = null;
 
     onAuditEvent(async (msg) => {
       if (msg.type === 'progress') {
+        if (msg.snapshot.checked_files !== snapshot.checked_files || !snapshot.running) {
+          progressAt = Date.now();
+        }
         snapshot = msg.snapshot;
         if (msg.snapshot.running) {
           pulseParity = pulseParity === 1 ? 2 : 1;
@@ -674,6 +709,9 @@
       } else if (msg.type === 'finding') {
         scheduleFindingsRefresh();
       } else if (msg.type === 'run_finished') {
+        stopping = false;
+        if (closing === 'stop') return closeWindow();
+        closing = '';
         recentRuns = await listRuns();
         if (msg.run_id) await loadRun(msg.run_id);
         if (msg.status === 'completed' && activeRun?.id === msg.run_id) {
@@ -692,6 +730,8 @@
       }
     }).then((fn) => (unlistenAudit = fn));
 
+    onCloseAsked(() => (closing ||= 'ask')).then((fn) => (unlistenClose = fn));
+
     onFolderDrop(
       (hover) => (dropActive = hover),
       async (folderPath) => {
@@ -709,6 +749,7 @@
     return () => {
       if (unlistenAudit) unlistenAudit();
       if (unlistenDrop) unlistenDrop();
+      if (unlistenClose) unlistenClose();
       media.removeEventListener('change', onScheme);
     };
   });
@@ -768,7 +809,7 @@
         <span class="state-dot" data-pulse={pulseParity}></span>
         <span>
           {#if snapshot.running}
-            {tierLabel(snapshot.tier)}
+            {stopping ? 'Stopping…' : 'Auditing'}
           {:else if activeRun}
             {{ completed: 'Finished', stopped: 'Paused' }[activeRun.status] ?? 'Not finished'}
           {:else}
@@ -776,13 +817,6 @@
           {/if}
         </span>
       </div>
-
-      {#if snapshot.running}
-        <button type="button" class="button stop compact" onclick={handleStopAudit}>
-          <Icon name="stop" size={16} />
-          Stop
-        </button>
-      {/if}
 
       <button
         type="button"
@@ -841,6 +875,7 @@
       {inventoryLoading}
       {activeRun}
       {snapshot}
+      {stopping}
       {folderProgress}
       {findings}
       {findingsTotal}
@@ -893,6 +928,8 @@
     <RightPane
       activeTab={rightTab}
       {snapshot}
+      {quietSecs}
+      {stopping}
       {activeRun}
       {logs}
       {selectedFinding}
@@ -934,6 +971,15 @@
       onReveal={handleRevealFile}
       onCopyPath={(item) => copyText(fullPath(item.rel_path), 'Path copied')}
       onClose={() => (viewer = null)}
+    />
+  {/if}
+
+  {#if closing}
+    <CloseDialog
+      stopping={closing === 'stop'}
+      onStop={stopAndClose}
+      onForce={closeWindow}
+      onKeep={() => (closing = '')}
     />
   {/if}
 
