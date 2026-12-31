@@ -1,6 +1,6 @@
 use crate::db::{AppSettings, Database, NewFinding, RunRecord, RunTotals};
 use crate::media::{
-    AuditTier, CheckConfig, CheckResult, ToolAvailability, check_file, classify_ext,
+    AuditTier, CheckConfig, CheckResult, ToolAvailability, check_file, media_kind,
 };
 use anyhow::{Context, Result};
 use chrono::Utc;
@@ -246,7 +246,8 @@ impl AuditRunner {
         }
 
         let mut folder_map: BTreeMap<String, FolderInventory> = BTreeMap::new();
-        let mut ext_map: BTreeMap<String, ExtInventory> = BTreeMap::new();
+        // By kind too, since some extensions have two meanings.
+        let mut ext_map: BTreeMap<(String, &str), ExtInventory> = BTreeMap::new();
         let mut total_files = 0u64;
         let mut total_bytes = 0u64;
 
@@ -262,7 +263,7 @@ impl AuditRunner {
             let rel = entry.path().strip_prefix(&root).unwrap_or(entry.path());
             let top_folder = top_level_folder(rel);
             let ext = normalized_ext(entry.path());
-            let kind = classify_ext(&ext);
+            let kind = media_kind(entry.path(), &ext, size);
 
             total_files += 1;
             total_bytes += size;
@@ -285,7 +286,7 @@ impl AuditRunner {
                 _ => f_entry.other_count += 1,
             }
 
-            let e_entry = ext_map.entry(ext.clone()).or_insert_with(|| ExtInventory {
+            let e_entry = ext_map.entry((ext.clone(), kind)).or_insert_with(|| ExtInventory {
                 ext,
                 media_kind: kind.to_string(),
                 count: 0,
@@ -436,7 +437,7 @@ impl AuditRunner {
                     all_files.push(FileWork::unreadable(
                         &root,
                         entry.path(),
-                        classify_ext(&normalized_ext(entry.path())),
+                        media_kind(entry.path(), &normalized_ext(entry.path()), 0),
                         e.to_string(),
                     ));
                     continue;
@@ -450,7 +451,7 @@ impl AuditRunner {
                 .map(|d| d.as_secs() as i64)
                 .unwrap_or(0);
             let ext = normalized_ext(entry.path());
-            let media_kind = classify_ext(&ext).to_string();
+            let media_kind = media_kind(entry.path(), &ext, size_bytes).to_string();
 
             all_files.push(FileWork {
                 abs_path: entry.path().to_path_buf(),

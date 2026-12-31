@@ -1,3 +1,7 @@
+use crate::video::{
+    Container, DecodeLog, MARKS, MARKS_LOG, Manner, Verdict, dv_ends_in_a_picture,
+    is_about_sound, missing_bytes,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::fs::File;
@@ -221,14 +225,39 @@ pub fn usual_ext(ext: &str) -> &str {
     }
 }
 
-pub fn classify_ext(ext: &str) -> &'static str {
+/// What an extension stands for. [`media_kind`] also knows the ones with two meanings.
+fn classify_ext(ext: &str) -> &'static str {
     match usual_ext(ext) {
         ".jpg" | ".png" | ".gif" | ".tif" | ".heic" | ".avif" | ".webp" | ".bmp" | ".tga"
         | ".ico" | ".pnm" | ".jxl" | ".jp2" | ".psd" | ".xcf" | ".exr" | ".hdr" | ".dds"
         | ".pcx" => "photo",
         raw if RAW_EXTS.contains(&raw) => "photo",
         ".mp4" | ".mov" | ".insv" | ".mkv" | ".avi" | ".m4v" | ".mts" | ".webm" => "video",
+        // Phones, and other names for MP4 and MOV.
+        ".3gp" | ".3gpp" | ".3g2" | ".3gp2" | ".mp4v" | ".f4v" | ".lrv" | ".qt" => "video",
+        // MPEG files, DVDs, TV recordings and camcorders.
+        ".mpg" | ".mpeg" | ".mpe" | ".m2p" | ".m1v" | ".m2v" | ".vob" | ".evo" | ".tod"
+        | ".m2ts" | ".m2t" | ".dv" | ".dif" | ".mxf" | ".wtv" | ".dvr-ms" => "video",
+        // Computers, the web and small players.
+        ".wmv" | ".asf" | ".wm" | ".divx" | ".flv" | ".ogv" | ".ogm" | ".rm" | ".rmvb"
+        | ".amv" => "video",
         _ => "other",
+    }
+}
+
+/// Whether a file is a photo, a video or something else. `.ts` is also TypeScript and
+/// `.mod` also music and source code, so those are looked into. A video is never small.
+pub fn media_kind(path: &Path, ext: &str, size_bytes: u64) -> &'static str {
+    if !matches!(ext, ".ts" | ".mod") {
+        return classify_ext(ext);
+    }
+    if size_bytes < 65_536 {
+        return "other";
+    }
+    match File::open(path).and_then(|mut file| read_slice(&mut file, 0, 4096)) {
+        Ok(head) if !is_all_zero(&head) && Container::detect(&head).is_none() => "other",
+        // One that cannot be read or is blank is checked, and that says so.
+        _ => "video",
     }
 }
 
@@ -303,7 +332,7 @@ impl CheckResult {
 
 /// Strictly read-only file integrity check. Never modifies, creates, or deletes target files.
 pub fn check_file(path: &Path, ext: &str, size_bytes: u64, cfg: &CheckConfig) -> CheckResult {
-    let media_kind = classify_ext(ext);
+    let media_kind = media_kind(path, ext, size_bytes);
 
     if size_bytes == 0 {
         return CheckResult::error(
@@ -391,18 +420,18 @@ pub fn check_file(path: &Path, ext: &str, size_bytes: u64, cfg: &CheckConfig) ->
     }
 
     // Tier 2: Full photo pixel decode + video ffprobe & start/end decode
-    let t2 = match media_kind {
-        "photo" => t1.clone().unless_warned(check_photo_tier2(path, ext, cfg, t1)),
-        "video" => t1.clone().unless_warned(check_video_tier2(path, ext, cfg)),
-        _ => t1,
-    };
-
-    if t2.status == "error" || cfg.tier == AuditTier::Tier2 || media_kind != "video" {
+    if media_kind == "photo" {
+        return t1.clone().unless_warned(check_photo_tier2(path, ext, cfg, t1));
+    }
+    let video = Video { path, ext, size_bytes, cfg };
+    let (t2, probe) = video.check_tier2();
+    let t2 = t1.unless_warned(t2);
+    if t2.status == "error" || cfg.tier == AuditTier::Tier2 {
         return t2;
     }
 
     // Tier 3: Full-stream ffmpeg decode for videos
-    check_video_tier3(path, cfg, t2)
+    video.check_tier3(probe, t2)
 }
 
 fn check_tier1(file: &mut File, ext: &str, size_bytes: u64, head: &[u8]) -> CheckResult {
@@ -412,6 +441,11 @@ fn check_tier1(file: &mut File, ext: &str, size_bytes: u64, head: &[u8]) -> Chec
         ".gif" => check_gif_tier1(file, size_bytes, head),
         ".tif" | ".arw" | ".cr2" | ".dng" | ".nef" | ".nrw" | ".pef" | ".srw" => {
             check_tiff_tier1(head, ext)
+        }
+        _ if classify_ext(ext) != "photo"
+            && !matches!(ext, ".mp4" | ".mov" | ".insv" | ".m4v" | ".mkv" | ".webm") =>
+        {
+            check_video_tier1(file, size_bytes, head, ext)
         }
         ".mp4" | ".mov" | ".insv" | ".m4v" => check_isobmff_video_tier1(file, size_bytes, head, ext),
         ".heic" | ".avif" => check_heic_tier1(file, size_bytes, head),
@@ -643,6 +677,67 @@ fn check_tiff_tier1(head: &[u8], ext: &str) -> CheckResult {
             format!("Invalid {ext} header (looks like {})", detect_magic(head)),
             json!({ "detected": detect_magic(head) }),
         )
+    }
+}
+
+/// Checks a video by what it is, since these are often named after something else.
+fn check_video_tier1(file: &mut File, size_bytes: u64, head: &[u8], ext: &str) -> CheckResult {
+    let detected = detect_magic(head);
+    let Some(container) = Container::detect(head) else {
+        let details = json!({ "detected": detected, "head_hex": hex_prefix(head, 16) });
+        // A recording can start with a stray piece, but not with nothing or a web page.
+        if detected != "unknown binary" || is_all_zero(&head[..head.len().min(16)]) {
+            let looks = if detected == "unknown binary" { "blank at the start" } else { detected };
+            return CheckResult::error(
+                "bad_header",
+                format!("Invalid {ext} header (looks like {looks})"),
+                details,
+            );
+        }
+        return CheckResult::warn(
+            "bad_header",
+            format!("Does not start like any video this knows ({ext})"),
+            details,
+        );
+    };
+    if container == Container::Iso {
+        return check_isobmff_video_tier1(file, size_bytes, head, ext);
+    }
+
+    let details = json!({ "detected": container.name() });
+    let missing = match missing_bytes(file, size_bytes, head, container) {
+        Ok(0) if container == Container::Dv => {
+            dv_ends_in_a_picture(file, size_bytes, head).map(|whole| if whole { 0 } else { u64::MAX })
+        }
+        missing => missing,
+    };
+    match missing {
+        Ok(0) => CheckResult::ok("ok", format!("Readable {} file", container.name()), details),
+        Ok(u64::MAX) => CheckResult::error(
+            "bad_container",
+            "DV video ends in something that is not a picture",
+            details,
+        ),
+        Ok(missing) => CheckResult::error(
+            "truncated_video",
+            format!("Video is cut short by {}", amount(missing)),
+            json!({ "detected": container.name(), "missing_bytes": missing }),
+        ),
+        Err(e) => CheckResult::error(
+            "io_error",
+            format!("Read error inside the file: {e}"),
+            details,
+        ),
+    }
+}
+
+/// A size as people say it.
+fn amount(bytes: u64) -> String {
+    match bytes {
+        0..1_000 => format!("{bytes} bytes"),
+        1_000..1_000_000 => format!("{} KB", bytes / 1_000),
+        1_000_000..1_000_000_000 => format!("{:.1} MB", bytes as f64 / 1e6),
+        _ => format!("{:.1} GB", bytes as f64 / 1e9),
     }
 }
 
@@ -990,174 +1085,348 @@ fn tool_failed(tool: &str, e: &std::io::Error) -> CheckResult {
     )
 }
 
-fn check_video_tier2(path: &Path, ext: &str, cfg: &CheckConfig) -> CheckResult {
-    let p = path.to_string_lossy();
-    let mut probe_details = json!({});
-
-    if cfg.tools.ffprobe {
-        match run_tool_output(
-            "ffprobe",
-            &[
-                "-v",
-                "error",
-                "-print_format",
-                "json",
-                "-show_format",
-                "-show_streams",
-                &p,
-            ],
-        ) {
-            Ok(out) if out.status.success() => {
-                let raw = String::from_utf8_lossy(&out.stdout);
-                if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&raw) {
-                    let streams = parsed
-                        .get("streams")
-                        .and_then(|s| s.as_array())
-                        .cloned()
-                        .unwrap_or_default();
-                    let vstream = streams
-                        .iter()
-                        .find(|s| s.get("codec_type").and_then(|v| v.as_str()) == Some("video"));
-                    let duration = parsed
-                        .pointer("/format/duration")
-                        .and_then(|v| v.as_str())
-                        .and_then(|s| s.parse::<f64>().ok())
-                        .unwrap_or(0.0);
-
-                    if let Some(vs) = vstream {
-                        let w = vs.get("width").and_then(|v| v.as_u64()).unwrap_or(0);
-                        let h = vs.get("height").and_then(|v| v.as_u64()).unwrap_or(0);
-                        let codec = vs
-                            .get("codec_name")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("unknown");
-                        if w == 0 || h == 0 {
-                            return CheckResult::error(
-                                "ffprobe_error",
-                                "Video stream reports 0x0 resolution",
-                                json!({ "codec": codec, "duration": duration }),
-                            );
-                        }
-                        if duration <= 0.0 {
-                            return CheckResult::warn(
-                                "zero_duration",
-                                format!("Video reports 0s duration ({w}×{h} {codec})"),
-                                json!({ "width": w, "height": h, "codec": codec, "duration": duration }),
-                            );
-                        }
-                        probe_details = json!({
-                            "width": w,
-                            "height": h,
-                            "codec": codec,
-                            "duration_sec": (duration * 100.0).round() / 100.0,
-                            "ext": ext,
-                        });
-                    } else {
-                        return CheckResult::error(
-                            "ffprobe_error",
-                            "No readable video stream found in container",
-                            json!({ "stream_count": streams.len() }),
-                        );
-                    }
-                }
-            }
-            Ok(out) => {
-                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                return CheckResult::error(
-                    "ffprobe_error",
-                    format!("ffprobe failed: {}", first_line(&err)),
-                    json!({ "stderr": err }),
-                );
-            }
-            Err(e) => {
-                return tool_failed("ffprobe", &e);
-            }
-        }
-    } else {
-        return tool_missing("ffprobe");
-    }
-
-    // Fast head + tail frame decode via ffmpeg (ignores unknown proprietary tracks such as Insta360 gyro streams).
-    if !cfg.tools.ffmpeg {
-        return tool_missing("ffmpeg");
-    }
-    let parts: [(&str, &[&str], &[&str]); 2] = [
-        ("Head", &[], &["-t", "1"]),
-        ("Tail", &["-sseof", "-1.5"], &[]),
-    ];
-    for (part, before, after) in parts {
-        let mut args = vec!["-v", "error"];
-        args.extend(before);
-        args.extend(["-i", &p, "-map", "0:v:0", "-map", "0:a:0?", "-ignore_unknown"]);
-        args.extend(after);
-        args.extend(["-f", "null", "-"]);
-        match run_tool_output("ffmpeg", &args) {
-            Ok(out) => {
-                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                if !out.status.success() || !err.is_empty() {
-                    return CheckResult::error(
-                        "video_stream_error",
-                        format!("{part} decode error: {}", first_line(&err)),
-                        json!({ "probe": probe_details, "stderr": err }),
-                    );
-                }
-            }
-            Err(e) => return tool_failed("ffmpeg", &e),
-        }
-    }
-
-    let w = probe_details.get("width").and_then(|v| v.as_u64()).unwrap_or(0);
-    let h = probe_details.get("height").and_then(|v| v.as_u64()).unwrap_or(0);
-    let dur = probe_details.get("duration_sec").and_then(|v| v.as_f64()).unwrap_or(0.0);
-    let codec = probe_details.get("codec").and_then(|v| v.as_str()).unwrap_or("video");
-    CheckResult::ok(
-        "ok",
-        format!("Container + head/tail OK ({w}×{h} {codec}, {dur:.1}s)"),
-        probe_details,
-    )
+/// What ffprobe says about a video.
+struct Probe {
+    format: String,
+    codec: String,
+    width: u64,
+    height: u64,
+    /// Of the whole file. 0 when it does not say.
+    duration: f64,
+    /// Of the picture alone, when it says.
+    picture_duration: f64,
+    fps: f64,
 }
 
-fn check_video_tier3(path: &Path, cfg: &CheckConfig, t2: CheckResult) -> CheckResult {
-    if !cfg.tools.ffmpeg {
-        return t2;
+impl Probe {
+    fn details(&self, ext: &str) -> serde_json::Value {
+        json!({
+            "width": self.width,
+            "height": self.height,
+            "codec": self.codec,
+            "container": self.format,
+            "duration_sec": (self.duration * 100.0).round() / 100.0,
+            "ext": ext,
+        })
     }
-    let p = path.to_string_lossy();
-    match run_ffmpeg_decode(&[
-            "-v",
-            "error",
-            "-progress",
-            "pipe:1",
-            "-i",
-            &p,
-            "-map",
-            "0:v:0",
-            "-map",
-            "0:a:0?",
-            "-ignore_unknown",
-            "-f",
-            "null",
-            "-",
-    ]) {
-        Ok(out) => {
+}
+
+struct Video<'a> {
+    path: &'a Path,
+    ext: &'a str,
+    size_bytes: u64,
+    cfg: &'a CheckConfig,
+}
+
+impl Video<'_> {
+    fn check_tier2(&self) -> (CheckResult, Option<Probe>) {
+        if !self.cfg.tools.ffprobe {
+            return (tool_missing("ffprobe"), None);
+        }
+        let probe = match self.probe() {
+            Ok(probe) => probe,
+            Err(result) => return (result, None),
+        };
+        // Fast head + tail frame decode via ffmpeg.
+        let result = if self.cfg.tools.ffmpeg {
+            self.check_ends(&probe).unwrap_or_else(|result| result)
+        } else {
+            tool_missing("ffmpeg")
+        };
+        (result, Some(probe))
+    }
+
+    fn probe(&self) -> Result<Probe, CheckResult> {
+        let p = self.path.to_string_lossy();
+        let args =
+            ["-v", "error", "-print_format", "json", "-show_format", "-show_streams", &p];
+        let out = run_tool_output("ffprobe", &args).map_err(|e| tool_failed("ffprobe", &e))?;
+        if !out.status.success() {
             let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-            if !out.status.success() || !err.is_empty() {
-                CheckResult::error(
-                    "video_stream_error",
-                    format!("Full-stream decode error: {}", first_line(&err)),
-                    json!({ "stderr": err, "tier2": t2.details_json }),
+            return Err(CheckResult::error(
+                "ffprobe_error",
+                format!("ffprobe failed: {}", first_line(&err)),
+                json!({ "stderr": err }),
+            ));
+        }
+        let parsed: serde_json::Value =
+            serde_json::from_str(&String::from_utf8_lossy(&out.stdout)).map_err(|e| {
+                CheckResult::unverified(
+                    "tool_error",
+                    format!("Only partly checked: ffprobe's answer could not be read ({e})"),
+                    json!({ "tool": "ffprobe" }),
                 )
-            } else if t2.status == "unverified" {
-                // Without ffprobe, decoding the whole stream still checks all of it.
-                CheckResult::ok("ok", "Full stream decode OK", json!({}))
+            })?;
+        let streams = parsed["streams"].as_array().map(Vec::as_slice).unwrap_or_default();
+        let Some(stream) = streams.iter().find(|s| s["codec_type"] == "video") else {
+            if streams.iter().any(|s| s["codec_type"] == "audio") {
+                return Err(CheckResult::warn(
+                    "sound_only",
+                    "Has sound but no picture, so nothing in it was decoded",
+                    json!({ "stream_count": streams.len() }),
+                ));
+            }
+            return Err(CheckResult::error(
+                "ffprobe_error",
+                "No readable video stream found in container",
+                json!({ "stream_count": streams.len() }),
+            ));
+        };
+        let number = |value: &serde_json::Value| {
+            value.as_str().and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0)
+        };
+        let fps = stream["avg_frame_rate"]
+            .as_str()
+            .and_then(|rate| rate.split_once('/'))
+            .and_then(|(n, d)| Some(n.parse::<f64>().ok()? / d.parse::<f64>().ok()?))
+            .filter(|fps| fps.is_finite())
+            .unwrap_or(0.0);
+        let probe = Probe {
+            format: parsed["format"]["format_name"].as_str().unwrap_or_default().to_string(),
+            codec: stream["codec_name"].as_str().unwrap_or("unknown").to_string(),
+            width: stream["width"].as_u64().unwrap_or(0),
+            height: stream["height"].as_u64().unwrap_or(0),
+            duration: number(&parsed["format"]["duration"]),
+            picture_duration: number(&stream["duration"]),
+            fps,
+        };
+        if probe.width == 0 || probe.height == 0 {
+            return Err(CheckResult::error(
+                "ffprobe_error",
+                "Video stream reports 0x0 resolution",
+                probe.details(self.ext),
+            ));
+        }
+        Ok(probe)
+    }
+
+    fn manner(&self, probe: Option<&Probe>) -> Manner {
+        Manner::of(probe.map(|probe| probe.format.as_str()), self.ext)
+    }
+
+    /// Decodes the start and the end, so a long video does not take long.
+    fn check_ends(&self, probe: &Probe) -> Result<CheckResult, CheckResult> {
+        let manner = self.manner(Some(probe));
+        let size = format!("{}×{} {}", probe.width, probe.height, probe.codec);
+        let healthy = |what: &str| {
+            CheckResult::ok(
+                "ok",
+                format!("Container + {what} OK ({size}, {:.1}s)", probe.duration),
+                probe.details(self.ext),
+            )
+        };
+        let end_not_checked = |why: &str| {
+            CheckResult::unverified(
+                "end_not_checked",
+                format!("Only the start was checked: {why}. Deep Video checks all of it"),
+                probe.details(self.ext),
+            )
+        };
+
+        if manner == Manner::Recording {
+            if probe.duration > 0.0 && probe.duration < 10.0 {
+                let log = self.decode(&[], &[], manner, Some(probe))?;
+                self.judge(&log, true, true, Some(probe))?;
+                return Ok(healthy("full decode"));
+            }
+            let start = self.decode(&[], &["-t", "4"], manner, Some(probe))?;
+            self.judge(&start, true, false, Some(probe))?;
+            if probe.duration <= 0.0 {
+                return Ok(end_not_checked("the file does not say how long it is"));
+            }
+            let end = self.decode(&["-sseof", "-6"], &[], manner, Some(probe))?;
+            if end.marks.is_empty() {
+                return Ok(end_not_checked("its end could not be found"));
+            }
+            self.judge(&end, false, true, Some(probe))?;
+            return Ok(healthy("head/tail"));
+        }
+
+        let start = self.decode(&[], &["-t", "1"], manner, Some(probe))?;
+        self.no_errors("Head", &start)?;
+        if probe.duration <= 0.0 {
+            // AMV never says, but in other files it is a sign of trouble.
+            return Ok(if probe.codec == "amv" {
+                end_not_checked("the file does not say how long it is")
             } else {
-                t2.clone().unless_warned(CheckResult::ok(
-                    "ok",
-                    format!("Full stream decode OK ({})", t2.message),
-                    serde_json::from_str(&t2.details_json).unwrap_or_else(|_| json!({})),
-                ))
+                CheckResult::warn(
+                    "zero_duration",
+                    format!("Video reports 0s duration ({size})"),
+                    probe.details(self.ext),
+                )
+            });
+        }
+        // The picture can be meant to end before the sound does.
+        let sound_after = match probe.picture_duration {
+            picture if picture > 0.0 => (probe.duration - picture).max(0.0),
+            _ => 0.0,
+        };
+        let shown = if probe.fps > 0.0 { (3.0 / probe.fps).max(1.5) } else { 1.5 };
+        let from = match manner {
+            Manner::Silent => format!("-{:.2}", shown + sound_after),
+            _ => "-1.5".to_string(),
+        };
+        let end = self.decode(&["-sseof", &from], &[], manner, Some(probe))?;
+        if probe.format == "rm" && end.first_error().is_some() {
+            // RealMedia starts decoding in the middle, so give it time to settle.
+            let from = format!("-{:.2}", shown + sound_after + 4.0);
+            let settled = self.decode(&["-sseof", &from], &[], manner, Some(probe))?;
+            if let Some(error) = settled.first_settled_error() {
+                return Err(self.damaged("Tail decode", error, &settled));
+            }
+        } else {
+            self.no_errors("Tail", &end)?;
+        }
+        if manner == Manner::Silent && end.marks.is_empty() {
+            return Err(CheckResult::warn(
+                "missing_picture",
+                "No picture at the end of the video, so its end may be blank or missing",
+                probe.details(self.ext),
+            ));
+        }
+        Ok(healthy("head/tail"))
+    }
+
+    fn check_tier3(&self, probe: Option<Probe>, t2: CheckResult) -> CheckResult {
+        if !self.cfg.tools.ffmpeg || t2.code == "sound_only" {
+            return t2;
+        }
+        let deeper = self.check_whole(probe.as_ref()).unwrap_or_else(|result| result);
+        if deeper.status != "ok" {
+            return deeper;
+        }
+        if t2.status == "unverified" {
+            // Decoding the whole stream checks all of what could not be before.
+            let details = probe.map_or(json!({}), |probe| probe.details(self.ext));
+            return CheckResult::ok("ok", "Full stream decode OK", details);
+        }
+        let message = format!("Full stream decode OK ({})", t2.message);
+        let details = serde_json::from_str(&t2.details_json).unwrap_or_else(|_| json!({}));
+        t2.unless_warned(CheckResult::ok("ok", message, details))
+    }
+
+    fn check_whole(&self, probe: Option<&Probe>) -> Result<CheckResult, CheckResult> {
+        let manner = self.manner(probe);
+        let log = self.decode_with(&["-progress", "pipe:1"], &[], manner, probe, run_ffmpeg_decode)?;
+        if manner == Manner::Recording {
+            self.judge(&log, true, true, probe)?;
+        } else {
+            self.no_errors("Full-stream", &log)?;
+        }
+        if let Some(probe) = probe.filter(|_| manner == Manner::Silent) {
+            let duration = match probe.picture_duration {
+                picture if picture > 0.0 => picture,
+                _ => probe.duration,
+            };
+            if let Some(missing) = log.missing_seconds(duration, probe.fps, probe.format != "avi") {
+                return Err(CheckResult::warn(
+                    "missing_picture",
+                    format!("About {missing:.0} s of picture out of {duration:.0} s is missing"),
+                    probe.details(self.ext),
+                ));
             }
         }
-        Err(e) => tool_failed("ffmpeg", &e),
+        Ok(CheckResult::ok("ok", "Full stream decode OK", json!({})))
+    }
+
+    fn decode(
+        &self,
+        before: &[&str],
+        after: &[&str],
+        manner: Manner,
+        probe: Option<&Probe>,
+    ) -> Result<DecodeLog, CheckResult> {
+        self.decode_with(before, after, manner, probe, |args| run_tool_output("ffmpeg", args))
+    }
+
+    /// Decodes the picture and the sound, and ignores other tracks such as the motion
+    /// data of an Insta360 camera.
+    fn decode_with(
+        &self,
+        before: &[&str],
+        after: &[&str],
+        manner: Manner,
+        probe: Option<&Probe>,
+        run: impl Fn(&[&str]) -> std::io::Result<Output>,
+    ) -> Result<DecodeLog, CheckResult> {
+        let p = self.path.to_string_lossy();
+        let marked = manner != Manner::Strict;
+        let mut args = if marked { MARKS_LOG.to_vec() } else { vec!["-v", "error"] };
+        args.extend(before);
+        args.extend(["-i", &p, "-map", "0:v:0", "-map", "0:a:0?", "-ignore_unknown"]);
+        if marked {
+            args.extend(MARKS);
+        }
+        args.extend(after);
+        args.extend(["-f", "null", "-"]);
+        let out = run(&args).map_err(|e| tool_failed("ffmpeg", &e))?;
+        let log = DecodeLog::parse(&out.stderr, marked);
+        let is_theora = probe.is_some_and(|probe| probe.codec == "theora");
+        if is_theora && log.error_text().contains("unpack_block_qpis") {
+            return Err(CheckResult::unverified(
+                "unsupported_format",
+                "FFmpeg cannot decode this kind of Theora video, so only its structure was checked",
+                json!({ "stderr": log.error_text() }),
+            ));
+        }
+        if !out.status.success() && (log.first_error().is_none() || log.marks.is_empty()) {
+            return Err(self.damaged("Decode", log.first_error().unwrap_or("unknown error"), &log));
+        }
+        Ok(log)
+    }
+
+    fn damaged(&self, part: &str, error: &str, log: &DecodeLog) -> CheckResult {
+        CheckResult::error(
+            "video_stream_error",
+            format!("{part} error: {}", first_line(error)),
+            json!({ "ext": self.ext, "stderr": log.error_text() }),
+        )
+    }
+
+    fn no_errors(&self, part: &str, log: &DecodeLog) -> Result<(), CheckResult> {
+        match log.first_error() {
+            Some(error) => Err(self.damaged(&format!("{part} decode"), error, log)),
+            None => Ok(()),
+        }
+    }
+
+    fn judge(
+        &self,
+        log: &DecodeLog,
+        from_start: bool,
+        to_end: bool,
+        probe: Option<&Probe>,
+    ) -> Result<(), CheckResult> {
+        // A film's last piece of sound is often not whole, and too short to hear. Only in
+        // a transport stream it can be all that shows a copy was cut short.
+        let sound_can_stop = probe.is_some_and(|probe| probe.format != "mpegts");
+        let rough = |message: &str| {
+            CheckResult::warn(
+                "rough_edge",
+                message,
+                json!({ "ext": self.ext, "stderr": log.error_text() }),
+            )
+        };
+        match log.judge_recording(from_start, to_end) {
+            Verdict::Fine => Ok(()),
+            Verdict::Damaged(error) => Err(self.damaged("Decode", error, log)),
+            Verdict::NoPicture => {
+                Err(self.damaged("Decode", log.first_error().unwrap_or("no picture found"), log))
+            }
+            Verdict::RoughEnd(error) if sound_can_stop && is_about_sound(error) => Ok(()),
+            // A DVD holds a film in parts of 1 GB, each of which stops where it is full.
+            Verdict::RoughEnd(_)
+                if self.ext == ".vob" && (1_073_000_000..=1 << 30).contains(&self.size_bytes) =>
+            {
+                Ok(())
+            }
+            Verdict::RoughStart(_) => Err(rough(
+                "Errors in the first seconds. A recording can start this way, but so can a damaged one",
+            )),
+            Verdict::RoughEnd(_) => Err(rough(
+                "Stops in the middle of a picture. A recording can end this way, but so does a copy that was cut short",
+            )),
+        }
     }
 }
 
@@ -1195,9 +1464,6 @@ pub fn detect_magic(head: &[u8]) -> &'static str {
     if head.len() >= 12 && &head[4..8] == b"ftyp" {
         return "ISO BMFF (MP4/MOV/HEIC)";
     }
-    if head.len() >= 4 && head[0..4] == [0x1A, 0x45, 0xDF, 0xA3] {
-        return "Matroska/WebM";
-    }
     if head.len() >= 4 && (&head[0..4] == b"II*\0" || &head[0..4] == b"MM\0*") {
         return "TIFF/RAW";
     }
@@ -1233,7 +1499,7 @@ pub fn detect_magic(head: &[u8]) -> &'static str {
     if is_all_zero(head) {
         return "all null bytes";
     }
-    "unknown binary"
+    Container::detect(head).map_or("unknown binary", Container::name)
 }
 
 pub fn hex_prefix(buf: &[u8], max: usize) -> String {
@@ -1341,6 +1607,69 @@ mod tests {
         assert_eq!((raw.status.as_str(), raw.code.as_str()), ("unverified", "tool_missing"));
         let page = check("a.orf", &b"<html>".repeat(400), AuditTier::Tier1, NO_TOOLS);
         assert_eq!(page.code, "bad_header");
+    }
+
+    #[test]
+    fn knows_the_videos_an_archive_can_hold() {
+        for ext in [".3gp", ".mpg", ".vob", ".wmv", ".flv", ".rmvb", ".m2ts", ".dv", ".dvr-ms"] {
+            assert_eq!(classify_ext(ext), "video", "{ext}");
+        }
+        let tier1 = |name: &str, data: &[u8]| check(name, data, AuditTier::Tier1, NO_TOOLS);
+        assert_eq!(tier1("a.3gp", &container(&[b"ftyp", b"moov", b"mdat"])).status, "ok");
+        assert_eq!(tier1("a.3gp", &container(&[b"ftyp", b"mdat"])).code, "missing_moov");
+        let dvd = [&b"\0\0\x01\xBA"[..], &[7; 4096]].concat();
+        assert_eq!(tier1("a.vob", &dvd).status, "ok");
+        // One that has the name of another kind still plays.
+        assert_eq!(tier1("a.wmv", &dvd).status, "ok");
+        assert_eq!(tier1("a.mpg", &b"<html>".repeat(400)).status, "error");
+        assert_eq!(tier1("a.mpg", &[&[0; 2048][..], &[7; 2048]].concat()).status, "error");
+        assert_eq!(tier1("a.mpg", &[7; 4096]).status, "warn");
+        assert_eq!(check("a.vob", &dvd, AuditTier::Tier2, NO_TOOLS).code, "tool_missing");
+    }
+
+    #[test]
+    fn tells_video_from_source_code() {
+        let mut packets = vec![7; 188 * 400];
+        packets.iter_mut().step_by(188).for_each(|byte| *byte = b'G');
+        let code = b"export const answer = 42;\n".repeat(4000);
+        let tier1 = |name: &str, data: &[u8]| check(name, data, AuditTier::Tier1, NO_TOOLS);
+        assert_eq!(tier1("a.ts", &packets).status, "ok");
+        assert_eq!(tier1("a.ts", &code).code, "non_media");
+        assert_eq!(tier1("go.mod", b"module example.com/app\n").code, "non_media");
+        assert_eq!(tier1("a.mod", &vec![0; 100_000]).code, "all_zero");
+    }
+
+    #[test]
+    fn finds_a_video_that_is_cut_short() {
+        let avi = |size: u32, kind: &[u8]| {
+            [b"RIFF", &size.to_le_bytes()[..], kind, &vec![7; size as usize - 4]].concat()
+        };
+        // Over 1 GB there are more parts in a row.
+        let two_parts = [avi(3000, b"AVI "), avi(2000, b"AVIX")].concat();
+        let mut wmv = b"\x30\x26\xB2\x75\x8E\x66\xCF\x11".to_vec();
+        wmv.extend([7; 40]);
+        wmv.extend(b"\xA1\xDC\xAB\x8C\x47\xA9\xCF\x11\x8E\xE4\0\xC0\x0C\x20\x53\x65");
+        wmv.extend([0; 24]);
+        wmv.extend(4000u64.to_le_bytes());
+        wmv.extend([0; 48]);
+        wmv.resize(4000, 7);
+        let mut dv = vec![7; 240_000];
+        for picture in dv.chunks_mut(120_000) {
+            picture[..4].copy_from_slice(&[0x1F, 0x07, 0, 0x3F]);
+        }
+        let tier1 = |name: &str, data: &[u8]| check(name, data, AuditTier::Tier1, NO_TOOLS);
+        for (name, whole) in [("a.avi", &two_parts), ("a.wmv", &wmv), ("a.dv", &dv)] {
+            assert_eq!(tier1(name, whole).status, "ok", "{name}");
+            let cut = tier1(name, &whole[..whole.len() - 1000]);
+            assert_eq!(cut.code, "truncated_video", "{name}");
+        }
+        assert_eq!(tier1("a.avi", &two_parts[..4000]).message, "Video is cut short by 1 KB");
+        // A recorder that lost power never fills in the length.
+        let mut unfinished = avi(3000, b"AVI ");
+        unfinished[4..8].fill(0);
+        assert_eq!(tier1("a.avi", &unfinished).status, "ok");
+        dv[120_000..].fill(0);
+        assert_eq!(tier1("a.dv", &dv).code, "bad_container");
     }
 
     #[test]

@@ -3,12 +3,13 @@ mod media;
 mod runner;
 #[cfg(test)]
 mod test_files;
+mod video;
 
 use crate::db::{
     AppSettings, Database, FindingsPage, FindingsQuery, FolderProgress, RunLogEntry, RunRecord, WindowPlace,
 };
 use crate::media::{
-    AuditTier, ToolAvailability, classify_ext, detect_magic, hex_prefix, hex_suffix, read_slice,
+    AuditTier, ToolAvailability, detect_magic, hex_prefix, hex_suffix, media_kind, read_slice,
     run_tool_output, usual_ext,
 };
 use crate::runner::{ActiveSnapshot, ArchiveInventory, AuditEvent, AuditRunner};
@@ -242,11 +243,11 @@ async fn inspect_file(
             .extension()
             .map(|e| format!(".{}", e.to_string_lossy().to_lowercase()))
             .unwrap_or_default();
-        let media_kind = classify_ext(&ext).to_string();
+        let media_kind = media_kind(&canon, &ext, size_bytes).to_string();
 
         let (head, tail) = if size_bytes > 0 {
             let mut f = File::open(&canon).map_err(|e| e.to_string())?;
-            let h = read_slice(&mut f, 0, 64.min(size_bytes as usize)).unwrap_or_default();
+            let h = read_slice(&mut f, 0, 4096.min(size_bytes as usize)).unwrap_or_default();
             let t_len = 64.min(size_bytes as usize);
             let t = read_slice(&mut f, size_bytes - t_len as u64, t_len).unwrap_or_default();
             (h, t)
@@ -441,7 +442,8 @@ fn handle_preview_protocol(
         .extension()
         .map(|e| format!(".{}", e.to_string_lossy().to_lowercase()))
         .unwrap_or_default();
-    let media_kind = classify_ext(&ext);
+    let size_bytes = canon.metadata().map_or(0, |meta| meta.len());
+    let media_kind = media_kind(&canon, &ext, size_bytes);
     let tools = &state.runner.tools;
 
     if media_kind == "photo"
