@@ -58,6 +58,11 @@ export function tierLabel(tier) {
   }
 }
 
+export function statusLabel(status) {
+  const map = { ok: 'Healthy', warn: 'Warning', error: 'Error', unverified: 'Not fully checked' };
+  return map[status] || status;
+}
+
 export function codeLabel(code) {
   const map = {
     ok: 'Healthy',
@@ -80,6 +85,10 @@ export function codeLabel(code) {
     io_error: 'I/O error',
     non_media: 'Non-media',
     tool_error: 'Tool error',
+    tool_missing: 'Tool missing',
+    unreadable: 'Cannot be read',
+    unsupported_format: 'Unsupported format',
+    check_crashed: 'Decoder crashed',
   };
   return map[code] || code;
 }

@@ -1,6 +1,8 @@
 mod db;
 mod media;
 mod runner;
+#[cfg(test)]
+mod test_files;
 
 use crate::db::{AppSettings, Database, FindingsPage, FindingsQuery, FolderProgress, RunLogEntry, RunRecord};
 use crate::media::{
@@ -131,10 +133,17 @@ fn start_run(state: State<'_, AppState>, args: StartRunArgs) -> Result<RunRecord
     if let Some(root) = args.target_root.filter(|s| !s.trim().is_empty()) {
         settings.target_root = root;
     }
-    let _ = state.runner.db.save_settings(&settings);
-
     let tier = AuditTier::parse(args.tier.as_deref().unwrap_or("tier1"));
+    // No list means every folder. An empty one means that none was chosen.
+    if args.folders.as_ref().is_some_and(Vec::is_empty) {
+        return Err("Choose at least one folder to audit".to_string());
+    }
     let folders = args.folders.unwrap_or_default();
+    state
+        .runner
+        .db
+        .save_settings(&settings)
+        .map_err(|e| e.to_string())?;
 
     state
         .runner
@@ -192,16 +201,17 @@ fn export_csv_to_path(
     let settings = state.runner.db.get_settings().unwrap_or_default();
     let dest = PathBuf::from(&dest_path);
 
-    // Safety guard: refuse writing CSV reports inside the read-only backup target root.
-    if let Ok(canon_root) = std::fs::canonicalize(&settings.target_root) {
-        let dest_parent = dest.parent().unwrap_or(&dest);
-        if let Ok(canon_parent) = std::fs::canonicalize(dest_parent) {
-            if canon_parent.starts_with(&canon_root) {
-                return Err(
-                    "Refusing to write CSV inside the read-only backup folder. Pick a folder on another drive."
-                        .to_string(),
-                );
-            }
+    // Safety guard: refuse writing CSV reports inside a read-only backup folder, either
+    // the one chosen now or the one the run read.
+    let dest_parent = std::fs::canonicalize(dest.parent().unwrap_or(&dest));
+    for root in [settings.target_root, run_root(&state.runner.db, &run_id)?] {
+        if let (Ok(root), Ok(parent)) = (std::fs::canonicalize(root), &dest_parent)
+            && parent.starts_with(&root)
+        {
+            return Err(
+                "Refusing to write CSV inside the read-only backup folder. Pick a folder on another drive."
+                    .to_string(),
+            );
         }
     }
 
@@ -217,10 +227,10 @@ fn export_csv_to_path(
 #[tauri::command]
 async fn inspect_file(
     state: State<'_, AppState>,
+    run_id: String,
     rel_path: String,
 ) -> Result<InspectResponse, String> {
-    let settings = state.runner.db.get_settings().unwrap_or_default();
-    let canon = resolve_confined_path(&settings.target_root, &rel_path)?;
+    let canon = resolve_run_path(&state.runner.db, &run_id, &rel_path)?;
     let tools = state.runner.tools.clone();
 
     tauri::async_runtime::spawn_blocking(move || -> Result<InspectResponse, String> {
@@ -289,15 +299,30 @@ async fn inspect_file(
 }
 
 #[tauri::command]
-fn reveal_in_explorer(state: State<'_, AppState>, rel_path: String) -> Result<(), String> {
-    let settings = state.runner.db.get_settings().unwrap_or_default();
-    let canon = resolve_confined_path(&settings.target_root, &rel_path)?;
+fn reveal_in_explorer(
+    state: State<'_, AppState>,
+    run_id: String,
+    rel_path: String,
+) -> Result<(), String> {
+    let canon = resolve_run_path(&state.runner.db, &run_id, &rel_path)?;
     let clean = strip_verbatim_prefix(&canon);
     std::process::Command::new("explorer.exe")
         .arg(format!("/select,{clean}"))
         .spawn()
         .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// The folder a run read, which may not be the one chosen now.
+fn run_root(db: &Database, run_id: &str) -> Result<String, String> {
+    db.get_run(run_id)
+        .map_err(|e| e.to_string())?
+        .map(|run| run.target_root)
+        .ok_or_else(|| "Run not found".to_string())
+}
+
+fn resolve_run_path(db: &Database, run_id: &str, rel_path: &str) -> Result<PathBuf, String> {
+    resolve_confined_path(&run_root(db, run_id)?, rel_path)
 }
 
 /// Strictly confines `rel_path` inside `target_root` (read-only access only).
@@ -343,16 +368,18 @@ fn handle_preview_protocol(
     req: tauri::http::Request<Vec<u8>>,
 ) -> tauri::http::Response<Vec<u8>> {
     let query = req.uri().query().unwrap_or("");
-    let rel_path = query
-        .split('&')
-        .find_map(|kv| kv.strip_prefix("path="))
-        .and_then(|v| urlencoding::decode(v).ok())
-        .map(|c| c.into_owned())
-        .unwrap_or_default();
+    let param = |name: &str| {
+        query
+            .split('&')
+            .filter_map(|kv| kv.split_once('='))
+            .find(|(key, _)| *key == name)
+            .and_then(|(_, v)| urlencoding::decode(v).ok())
+            .map(|c| c.into_owned())
+            .unwrap_or_default()
+    };
 
     let state = app.state::<AppState>();
-    let settings = state.runner.db.get_settings().unwrap_or_default();
-    let canon = match resolve_confined_path(&settings.target_root, &rel_path) {
+    let canon = match resolve_run_path(&state.runner.db, &param("run"), &param("path")) {
         Ok(p) => p,
         Err(msg) => {
             return tauri::http::Response::builder()
@@ -521,4 +548,33 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running Trust Issues");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_files::TempDir;
+
+    #[test]
+    fn opens_a_finding_in_the_folder_its_run_read() {
+        let dir = TempDir::new();
+        let db = Database::open(&dir.path().join("audit.db")).unwrap();
+        for name in ["old", "new"] {
+            std::fs::create_dir(dir.path().join(name)).unwrap();
+            std::fs::write(dir.path().join(name).join("a.jpg"), name).unwrap();
+        }
+        let root = |name: &str| dir.path().join(name).to_string_lossy().to_string();
+        db.create_run("run", &root("old"), "tier1", &[], 0).unwrap();
+        db.save_settings(&AppSettings {
+            target_root: root("new"),
+            ..AppSettings::default()
+        })
+        .unwrap();
+
+        let path = resolve_run_path(&db, "run", "a.jpg").unwrap();
+
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "old");
+        assert!(resolve_run_path(&db, "run", "../new/a.jpg").is_err());
+        assert!(resolve_run_path(&db, "other", "a.jpg").is_err());
+    }
 }

@@ -23,7 +23,7 @@
         </span>
       </div>
       <div class="head-actions">
-        <button type="button" class="button secondary compact" onclick={() => onReveal(finding.rel_path)}>
+        <button type="button" class="button secondary compact" onclick={() => onReveal(finding)}>
           <Icon name="folder" size={16} />
           Reveal
         </button>
@@ -36,7 +36,7 @@
     <button type="button" class="modal-stage" onclick={() => (zoomed = !zoomed)}>
       <img
         class={[zoomed && 'zoomed']}
-        src={previewUrl(finding.rel_path)}
+        src={previewUrl(finding)}
         alt={finding.rel_path}
       />
     </button>

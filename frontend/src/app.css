@@ -258,6 +258,11 @@ input:disabled {
   color: var(--color-error-ink);
 }
 
+.pill-unverified {
+  background: var(--color-warn-surface);
+  color: var(--color-warn-ink);
+}
+
 .pill-neutral {
   background: var(--color-inset);
   color: var(--color-muted);

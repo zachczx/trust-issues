@@ -40,6 +40,8 @@ pub struct RunRecord {
     pub ok_count: u64,
     pub warn_count: u64,
     pub error_count: u64,
+    /// Files and folders the run could not fully check.
+    pub unverified_count: u64,
     pub bytes_scanned: u64,
     pub notes: Option<String>,
 }
@@ -82,7 +84,19 @@ pub struct FolderProgress {
     pub ok_count: u64,
     pub warn_count: u64,
     pub error_count: u64,
+    pub unverified_count: u64,
     pub bytes_scanned: u64,
+}
+
+/// What a run has recorded so far.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RunTotals {
+    pub checked: u64,
+    pub ok: u64,
+    pub warn: u64,
+    pub error: u64,
+    pub unverified: u64,
+    pub bytes: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -148,6 +162,7 @@ impl Database {
                 ok_count INTEGER NOT NULL DEFAULT 0,
                 warn_count INTEGER NOT NULL DEFAULT 0,
                 error_count INTEGER NOT NULL DEFAULT 0,
+                unverified_count INTEGER NOT NULL DEFAULT 0,
                 bytes_scanned INTEGER NOT NULL DEFAULT 0,
                 notes TEXT
             );
@@ -183,6 +198,19 @@ impl Database {
             CREATE INDEX IF NOT EXISTS idx_run_logs_run ON run_logs(run_id, id);
             ",
         )?;
+
+        // Databases from before runs counted what they could not check.
+        let counted: bool = conn.query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('runs') WHERE name = 'unverified_count'",
+            [],
+            |row| Ok(row.get::<_, i64>(0)? > 0),
+        )?;
+        if !counted {
+            conn.execute(
+                "ALTER TABLE runs ADD COLUMN unverified_count INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+        }
 
         // Mark any stale "running" runs from an interrupted process as "stopped" so they can be resumed.
         conn.execute(
@@ -253,6 +281,7 @@ impl Database {
             ok_count: 0,
             warn_count: 0,
             error_count: 0,
+            unverified_count: 0,
             bytes_scanned: 0,
             notes: None,
         })
@@ -267,28 +296,59 @@ impl Database {
         Ok(())
     }
 
-    pub fn update_run_progress(
-        &self,
-        run_id: &str,
-        checked_files: u64,
-        ok_count: u64,
-        warn_count: u64,
-        error_count: u64,
-        bytes_scanned: u64,
-    ) -> Result<()> {
+    pub fn update_run_progress(&self, run_id: &str, totals: &RunTotals) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
             "UPDATE runs
-             SET checked_files = ?2, ok_count = ?3, warn_count = ?4, error_count = ?5, bytes_scanned = ?6
+             SET checked_files = ?2, ok_count = ?3, warn_count = ?4, error_count = ?5,
+                 unverified_count = ?6, bytes_scanned = ?7
              WHERE id = ?1",
             params![
                 run_id,
-                checked_files as i64,
-                ok_count as i64,
-                warn_count as i64,
-                error_count as i64,
-                bytes_scanned as i64,
+                totals.checked as i64,
+                totals.ok as i64,
+                totals.warn as i64,
+                totals.error as i64,
+                totals.unverified as i64,
+                totals.bytes as i64,
             ],
+        )?;
+        Ok(())
+    }
+
+    /// Counts the results that were really saved, which can be fewer than a run
+    /// had checked when it was killed.
+    pub fn saved_totals(&self, run_id: &str) -> Result<RunTotals> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT COUNT(*),
+                    COALESCE(SUM(status = 'ok'), 0),
+                    COALESCE(SUM(status = 'warn'), 0),
+                    COALESCE(SUM(status = 'error'), 0),
+                    COALESCE(SUM(status = 'unverified'), 0),
+                    COALESCE(SUM(size_bytes), 0)
+             FROM findings WHERE run_id = ?1",
+            params![run_id],
+            |row| {
+                Ok(RunTotals {
+                    checked: row.get::<_, i64>(0)? as u64,
+                    ok: row.get::<_, i64>(1)? as u64,
+                    warn: row.get::<_, i64>(2)? as u64,
+                    error: row.get::<_, i64>(3)? as u64,
+                    unverified: row.get::<_, i64>(4)? as u64,
+                    bytes: row.get::<_, i64>(5)? as u64,
+                })
+            },
+        )
+        .map_err(Into::into)
+    }
+
+    /// Forgets what a run could not check, so that resuming it tries again.
+    pub fn forget_unverified(&self, run_id: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "DELETE FROM findings WHERE run_id = ?1 AND status = 'unverified'",
+            params![run_id],
         )?;
         Ok(())
     }
@@ -297,7 +357,7 @@ impl Database {
         let now = Utc::now().to_rfc3339();
         let conn = self.conn.lock().unwrap();
         conn.execute(
-            "UPDATE runs SET status = ?2, ended_at = ?3, notes = COALESCE(?4, notes) WHERE id = ?1",
+            "UPDATE runs SET status = ?2, ended_at = ?3, notes = ?4 WHERE id = ?1",
             params![run_id, status, now, notes],
         )?;
         Ok(())
@@ -375,7 +435,8 @@ impl Database {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
             "SELECT id, target_root, tier, folders_json, status, started_at, ended_at,
-                    total_files, checked_files, ok_count, warn_count, error_count, bytes_scanned, notes
+                    total_files, checked_files, ok_count, warn_count, error_count,
+                    unverified_count, bytes_scanned, notes
              FROM runs ORDER BY started_at DESC LIMIT ?1",
         )?;
         let rows = stmt.query_map(params![limit as i64], Self::map_run_row)?;
@@ -390,7 +451,8 @@ impl Database {
         let conn = self.conn.lock().unwrap();
         conn.query_row(
             "SELECT id, target_root, tier, folders_json, status, started_at, ended_at,
-                    total_files, checked_files, ok_count, warn_count, error_count, bytes_scanned, notes
+                    total_files, checked_files, ok_count, warn_count, error_count,
+                    unverified_count, bytes_scanned, notes
              FROM runs WHERE id = ?1",
             params![run_id],
             Self::map_run_row,
@@ -415,8 +477,9 @@ impl Database {
             ok_count: row.get::<_, i64>(9)? as u64,
             warn_count: row.get::<_, i64>(10)? as u64,
             error_count: row.get::<_, i64>(11)? as u64,
-            bytes_scanned: row.get::<_, i64>(12)? as u64,
-            notes: row.get(13)?,
+            unverified_count: row.get::<_, i64>(12)? as u64,
+            bytes_scanned: row.get::<_, i64>(13)? as u64,
+            notes: row.get(14)?,
         })
     }
 
@@ -428,6 +491,7 @@ impl Database {
                     SUM(CASE WHEN status = 'ok' THEN 1 ELSE 0 END) as ok_count,
                     SUM(CASE WHEN status = 'warn' THEN 1 ELSE 0 END) as warn_count,
                     SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END) as error_count,
+                    SUM(CASE WHEN status = 'unverified' THEN 1 ELSE 0 END) as unverified_count,
                     SUM(size_bytes) as bytes_scanned
              FROM findings
              WHERE run_id = ?1
@@ -441,7 +505,8 @@ impl Database {
                 ok_count: row.get::<_, i64>(2)? as u64,
                 warn_count: row.get::<_, i64>(3)? as u64,
                 error_count: row.get::<_, i64>(4)? as u64,
-                bytes_scanned: row.get::<_, i64>(5)? as u64,
+                unverified_count: row.get::<_, i64>(5)? as u64,
+                bytes_scanned: row.get::<_, i64>(6)? as u64,
             })
         })?;
         let mut out = Vec::new();
@@ -481,7 +546,7 @@ impl Database {
 
         if let Some(status) = q.status.as_deref().filter(|s| !s.is_empty() && *s != "all") {
             if status == "issues" {
-                where_clauses.push("status IN ('error', 'warn')".to_string());
+                where_clauses.push("status != 'ok'".to_string());
             } else {
                 bind_values.push(status.to_string());
                 where_clauses.push(format!("status = ?{}", bind_values.len()));
@@ -520,7 +585,7 @@ impl Database {
                     status, code, message, details_json, checked_at
              FROM findings
              WHERE {where_sql}
-             ORDER BY CASE status WHEN 'error' THEN 0 WHEN 'warn' THEN 1 ELSE 2 END, rel_path ASC
+             ORDER BY CASE status WHEN 'error' THEN 0 WHEN 'unverified' THEN 1 WHEN 'warn' THEN 2 ELSE 3 END, rel_path ASC
              LIMIT {limit} OFFSET {offset}"
         );
         let mut stmt = conn.prepare(&select_sql)?;
@@ -552,12 +617,12 @@ impl Database {
         let conn = self.conn.lock().unwrap();
         let sql = if only_issues {
             "SELECT status, code, folder, ext, media_kind, size_bytes, rel_path, message, checked_at
-             FROM findings WHERE run_id = ?1 AND status IN ('error', 'warn')
-             ORDER BY CASE status WHEN 'error' THEN 0 ELSE 1 END, rel_path ASC"
+             FROM findings WHERE run_id = ?1 AND status != 'ok'
+             ORDER BY CASE status WHEN 'error' THEN 0 WHEN 'unverified' THEN 1 ELSE 2 END, rel_path ASC"
         } else {
             "SELECT status, code, folder, ext, media_kind, size_bytes, rel_path, message, checked_at
              FROM findings WHERE run_id = ?1
-             ORDER BY CASE status WHEN 'error' THEN 0 WHEN 'warn' THEN 1 ELSE 2 END, rel_path ASC"
+             ORDER BY CASE status WHEN 'error' THEN 0 WHEN 'unverified' THEN 1 WHEN 'warn' THEN 2 ELSE 3 END, rel_path ASC"
         };
         let mut stmt = conn.prepare(sql)?;
         let rows = stmt.query_map(params![run_id], |row| {
@@ -598,5 +663,29 @@ fn csv_escape(s: &str) -> String {
         format!("\"{}\"", s.replace('"', "\"\""))
     } else {
         s.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_files::TempDir;
+
+    #[test]
+    fn opens_a_database_from_before_unverified_counts() {
+        let dir = TempDir::new();
+        let path = dir.path().join("audit.db");
+        {
+            let db = Database::open(&path).unwrap();
+            db.create_run("old", "X:\\Photos", "tier1", &[], 3).unwrap();
+            let conn = db.conn.lock().unwrap();
+            conn.execute("ALTER TABLE runs DROP COLUMN unverified_count", [])
+                .unwrap();
+        }
+
+        let db = Database::open(&path).unwrap();
+
+        let run = db.get_run("old").unwrap().unwrap();
+        assert_eq!((run.total_files, run.unverified_count), (3, 0));
     }
 }

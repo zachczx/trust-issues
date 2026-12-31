@@ -199,7 +199,8 @@
         ? { resume_run_id: resumeRunId, concurrency: settings.concurrency }
         : {
             tier: selectedTier,
-            folders: selectedFolders,
+            // No list means every folder, so one added since the last refresh is audited too.
+            folders: allFolders ? null : selectedFolders,
             concurrency: settings.concurrency,
             target_root: settings.target_root,
           };
@@ -237,7 +238,7 @@
     inspectLoading = true;
     inspectData = null;
     try {
-      inspectData = await inspectFile(item.rel_path);
+      inspectData = await inspectFile(item.run_id, item.rel_path);
     } catch (err) {
       showToast(String(err));
     } finally {
@@ -245,9 +246,9 @@
     }
   }
 
-  async function handleRevealFile(relPath) {
+  async function handleRevealFile(item) {
     try {
-      await revealInExplorer(relPath);
+      await revealInExplorer(item.run_id, item.rel_path);
     } catch (err) {
       showToast(String(err));
     }
@@ -303,17 +304,22 @@
     } else if ((e.ctrlKey || e.metaKey) && e.key === '4' && !snapshot.running) {
       e.preventDefault();
       selectedTier = 'tier3';
-    } else if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !snapshot.running && inventory) {
+    } else if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !snapshot.running && inventory && !noFolders) {
       e.preventDefault();
       handleStartAudit(null);
     }
   }
 
-  let planSummary = $derived(
-    selectedFolders.length === 0 || selectedFolders.length === (inventory?.folders?.length ?? 0)
-      ? `${settings.concurrency} workers · All folders`
-      : `${settings.concurrency} workers · ${selectedFolders.length} folders`
+  let allFolders = $derived(selectedFolders.length === (inventory?.folders?.length ?? 0));
+  let noFolders = $derived(!allFolders && selectedFolders.length === 0);
+  let folderScope = $derived(
+    allFolders
+      ? 'All folders'
+      : noFolders
+        ? 'No folders chosen'
+        : `${selectedFolders.length} selected ${selectedFolders.length === 1 ? 'folder' : 'folders'}`
   );
+  let planSummary = $derived(`${settings.concurrency} workers · ${folderScope}`);
 
   onMount(() => {
     loadInitialStatus();
@@ -336,9 +342,13 @@
         recentRuns = await listRuns();
         if (msg.run_id) await loadRun(msg.run_id);
         showToast(
-          msg.error_count > 0
-            ? `Audit finished: ${msg.error_count} errors found`
-            : `Audit finished: ${msg.checked_files.toLocaleString()} files checked`
+          msg.status !== 'completed'
+            ? `Audit stopped: ${msg.checked_files.toLocaleString()} files checked`
+            : msg.error_count > 0
+              ? `Audit finished: ${msg.error_count} errors found`
+              : msg.unverified_count > 0
+                ? `Audit finished: ${msg.unverified_count} not fully checked`
+                : `Audit finished: ${msg.checked_files.toLocaleString()} files checked`
         );
       }
     }).then((fn) => (unlistenAudit = fn));
@@ -494,6 +504,8 @@
       {findingsLoading}
       {selectedTier}
       {selectedFolders}
+      {folderScope}
+      {noFolders}
       {selectedFinding}
       {statusFilter}
       {folderFilter}

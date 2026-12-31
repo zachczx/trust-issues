@@ -1,6 +1,6 @@
 <script>
   import Icon from './Icon.svelte';
-  import { codeLabel, formatBytes, formatNumber, tierLabel } from './format.js';
+  import { codeLabel, formatBytes, formatNumber, statusLabel, tierLabel } from './format.js';
 
   let {
     inventory,
@@ -13,6 +13,8 @@
     findingsLoading,
     selectedTier,
     selectedFolders,
+    folderScope,
+    noFolders,
     selectedFinding,
     statusFilter,
     folderFilter,
@@ -48,7 +50,12 @@
   let okCount = $derived(
     activeIsThisRun ? (snapshot?.ok_count ?? 0) : (activeRun?.ok_count ?? 0)
   );
-  let issueCount = $derived(errorCount + warnCount);
+  let unverifiedCount = $derived(
+    activeIsThisRun ? (snapshot?.unverified_count ?? 0) : (activeRun?.unverified_count ?? 0)
+  );
+  let issueCount = $derived(errorCount + warnCount + unverifiedCount);
+  // A run that did not get to its end says so, whatever it found before that.
+  let paused = $derived(!running && activeRun && activeRun.status !== 'completed');
 
   let canResume = $derived(
     !running &&
@@ -71,7 +78,8 @@
           ok: p?.ok_count ?? 0,
           warn: p?.warn_count ?? 0,
           error: p?.error_count ?? 0,
-          included: selectedFolders.length === 0 || selectedFolders.includes(f.name),
+          unverified: p?.unverified_count ?? 0,
+          included: selectedFolders.includes(f.name),
           pct: f.total_files > 0 ? Math.min(100, ((p?.checked ?? 0) / f.total_files) * 100) : 0,
         };
       });
@@ -84,6 +92,7 @@
       ok: p.ok_count,
       warn: p.warn_count,
       error: p.error_count,
+      unverified: p.unverified_count,
       included: true,
       pct: 100,
     }));
@@ -92,9 +101,9 @@
   let tileState = $derived.by(() => {
     if (!activeRun && !running) return 'idle';
     if (errorCount > 0) return 'error';
-    if (warnCount > 0) return 'warn';
-    if (!running && checkedCount > 0) return 'settled';
-    return 'running';
+    if (unverifiedCount > 0 || warnCount > 0) return 'warn';
+    if (running || paused) return 'running';
+    return checkedCount > 0 ? 'settled' : 'idle';
   });
 
   let headlineText = $derived.by(() => {
@@ -107,30 +116,35 @@
       return 'Ready to audit';
     }
     if (errorCount > 0) {
-      return `${formatNumber(errorCount)} ${errorCount === 1 ? 'file' : 'files'} need attention`;
+      return `${formatNumber(errorCount)} ${errorCount === 1 ? 'file needs' : 'files need'} attention`;
+    }
+    if (paused) {
+      return `Paused at ${formatNumber(checkedCount)} of ${formatNumber(totalCount)}`;
+    }
+    if (unverifiedCount > 0) {
+      return `No errors found · ${formatNumber(unverifiedCount)} not fully checked`;
     }
     if (warnCount > 0) {
       return `No errors · ${formatNumber(warnCount)} ${warnCount === 1 ? 'warning' : 'warnings'}`;
     }
-    if (activeRun.status === 'stopped') {
-      return `Paused at ${formatNumber(checkedCount)} of ${formatNumber(totalCount)}`;
-    }
-    return 'All audited files healthy';
+    if (checkedCount === 0) return 'No files found to check';
+    return activeRun.tier === 'tier1' ? 'No structural problems found' : 'All audited files healthy';
   });
 
   let subtitleText = $derived.by(() => {
-    const scope =
-      selectedFolders.length === 0 || selectedFolders.length === (inventory?.folders?.length ?? 0)
-        ? 'All folders'
-        : `${selectedFolders.length} selected ${selectedFolders.length === 1 ? 'folder' : 'folders'}`;
     if (running) {
-      return `${tierLabel(snapshot?.tier || selectedTier)} · ${scope}`;
+      return `${tierLabel(snapshot?.tier || selectedTier)} · ${folderScope}`;
     }
     if (activeRun) {
-      return `${tierLabel(activeRun.tier)} · ${formatNumber(okCount)} healthy · ${formatBytes(activeRun.bytes_scanned)}`;
+      if (activeRun.notes) return activeRun.notes;
+      const stopped =
+        paused && errorCount > 0
+          ? `Paused at ${formatNumber(checkedCount)} of ${formatNumber(totalCount)} · `
+          : '';
+      return `${stopped}${tierLabel(activeRun.tier)} · ${formatNumber(okCount)} healthy · ${formatBytes(activeRun.bytes_scanned)}`;
     }
     if (inventory) {
-      return `${formatBytes(inventory.total_bytes)} across ${inventory.folders.length} folders · ${scope}`;
+      return `${formatBytes(inventory.total_bytes)} across ${inventory.folders.length} folders · ${folderScope}`;
     }
     return 'Choose a backup folder in Audit options.';
   });
@@ -144,7 +158,7 @@
       {:else if tileState === 'error'}
         <span class="tally-num tabular">{errorCount > 999 ? '999+' : errorCount}</span>
       {:else if tileState === 'warn'}
-        <span class="tally-num tabular">{warnCount > 999 ? '999+' : warnCount}</span>
+        <span class="tally-num tabular">{(unverifiedCount || warnCount) > 999 ? '999+' : unverifiedCount || warnCount}</span>
       {:else if tileState === 'running'}
         <span class="tally-pct tabular">
           {totalCount > 0 ? Math.min(99, Math.round((checkedCount / totalCount) * 100)) : 0}%
@@ -176,7 +190,7 @@
           <button
             class="button primary"
             type="button"
-            disabled={inventoryLoading || !inventory}
+            disabled={inventoryLoading || !inventory || noFolders}
             onclick={onStartAudit}
           >
             <Icon name="play" size={20} />
@@ -225,8 +239,8 @@
             class={[
               'folder-card',
               folderFilter === card.name && 'active',
-              card.checked > 0 && card.error === 0 && card.warn === 0 && 'healthy',
-              card.error === 0 && card.warn > 0 && 'has-warn',
+              card.checked > 0 && card.error + card.warn + card.unverified === 0 && 'healthy',
+              card.error === 0 && card.warn + card.unverified > 0 && 'has-warn',
               card.error > 0 && 'has-error',
               !card.included && 'muted',
             ]}
@@ -236,6 +250,8 @@
               <span class="fc-name">{card.name}</span>
               {#if card.error > 0}
                 <span class="fc-badge err tabular">{card.error} err</span>
+              {:else if card.unverified > 0}
+                <span class="fc-badge warn tabular" title="Not fully checked">{card.unverified} unsure</span>
               {:else if card.warn > 0}
                 <span class="fc-badge warn tabular">{card.warn} warn</span>
               {:else if card.checked > 0 && card.checked >= card.total}
@@ -261,6 +277,7 @@
         {#each [
           ['issues', `Issues (${formatNumber(issueCount)})`],
           ['error', `Errors (${formatNumber(errorCount)})`],
+          ['unverified', `Not fully checked (${formatNumber(unverifiedCount)})`],
           ['warn', `Warnings (${formatNumber(warnCount)})`],
           ['ok', `Healthy (${formatNumber(okCount)})`],
           ['all', 'All'],
@@ -318,7 +335,7 @@
         <table class="findings-table">
           <thead>
             <tr>
-              <th style="width: 108px;">Status</th>
+              <th style="width: 142px;">Status</th>
               <th style="width: 132px;">Check</th>
               <th>File</th>
               <th style="width: 84px; text-align: right;">Size</th>
@@ -334,7 +351,7 @@
               >
                 <td>
                   <span class={`pill pill-${item.status}`}>
-                    {item.status === 'ok' ? 'Healthy' : item.status === 'warn' ? 'Warning' : 'Error'}
+                    {statusLabel(item.status)}
                   </span>
                 </td>
                 <td class="code-cell">{codeLabel(item.code)}</td>

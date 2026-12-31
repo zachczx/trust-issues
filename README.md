@@ -17,6 +17,16 @@ Because you don't truly know your backup is healthy until you check it—without
 - **Photos + Probes (Tier 2):** Everything in Tier 1 + full in-process Rust pixel decode (`image` / `zune-jpeg`) for JPG/PNG/GIF/TIFF/WebP, ImageMagick check for HEIC/RAW, plus `ffprobe` validation & `ffmpeg` first-1s / last-1.5s decode (ignoring Insta360 `.insv` custom data streams).
 - **Deep Video (Tier 3):** Everything in Tier 2 + full-stream `ffmpeg` decode across entire video files.
 
+## Results
+
+- **Healthy:** the checks of the chosen tier all ran and found nothing wrong. They judge a file on its own, so they cannot notice one that is missing or was replaced by another good file.
+- **Warning** and **Error:** something looks off, or is damaged.
+- **Not fully checked:** a folder could not be opened, or a decoder is missing, hung, crashed or does not know the format. Resuming a stopped run tries these again.
+
+JPEGs are decoded strictly, so damage in the middle of a picture is found. WebP, TIFF, GIF and BMP hold no checksums, so a damaged picture can still decode; their result says so. A single changed bit in a JPEG can also go unnoticed.
+
+A video tool that makes no progress for 3 minutes is stopped, and an audit stops if its results cannot be saved.
+
 ## Build & Run
 
 ```powershell

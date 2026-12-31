@@ -3,13 +3,25 @@ use serde_json::json;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::{Duration, Instant};
+use zune_core::bytestream::ZCursor;
+use zune_core::options::DecoderOptions;
+use zune_jpeg::JpegDecoder;
+use zune_jpeg::errors::DecodeErrors;
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// How long a probe or short decode may take in all.
+const TOOL_TIMEOUT: Duration = Duration::from_secs(180);
+/// How long a full video decode may go without getting any further. A long
+/// video may take hours in all.
+const DECODE_STALL: Duration = Duration::from_secs(180);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -64,12 +76,126 @@ fn cmd_exists(bin: &str, args: &[&str]) -> bool {
     cmd.output().map(|o| o.status.success()).unwrap_or(false)
 }
 
-pub fn run_tool_output(bin: &str, args: &[&str]) -> std::io::Result<std::process::Output> {
+/// Runs a tool that should end soon, and stops it after `TOOL_TIMEOUT`.
+pub fn run_tool_output(bin: &str, args: &[&str]) -> std::io::Result<Output> {
+    run_tool(bin, args, TOOL_TIMEOUT, |_| false)
+}
+
+/// Runs a full ffmpeg decode, and stops it once `DECODE_STALL` passes without
+/// the decode moving forward. `args` must include `-progress pipe:1`.
+fn run_ffmpeg_decode(args: &[&str]) -> std::io::Result<Output> {
+    let mut line = Vec::new();
+    let mut position = Vec::new();
+    // ffmpeg reports on a timer even when it is stuck, so only a new position counts.
+    run_tool("ffmpeg", args, DECODE_STALL, move |chunk| {
+        let mut moved = false;
+        for &byte in chunk {
+            if byte != b'\n' {
+                line.push(byte);
+                continue;
+            }
+            if line.starts_with(b"out_time_us=") && line != position {
+                position = std::mem::take(&mut line);
+                moved = true;
+            }
+            line.clear();
+        }
+        moved
+    })
+}
+
+enum ToolEvent {
+    Out(Vec<u8>),
+    Err(Vec<u8>),
+    Closed,
+    Failed(std::io::Error),
+}
+
+/// Runs a tool and collects its output. It is killed when `limit` passes
+/// without `advanced` saying that a piece of its standard output is progress.
+fn run_tool(
+    bin: &str,
+    args: &[&str],
+    limit: Duration,
+    mut advanced: impl FnMut(&[u8]) -> bool,
+) -> std::io::Result<Output> {
+    fn pump(
+        mut pipe: impl Read + Send + 'static,
+        wrap: fn(Vec<u8>) -> ToolEvent,
+        tx: mpsc::Sender<ToolEvent>,
+    ) {
+        std::thread::spawn(move || {
+            let mut buf = vec![0u8; 65_536];
+            let last = loop {
+                match pipe.read(&mut buf) {
+                    Ok(0) => break ToolEvent::Closed,
+                    Ok(n) => {
+                        if tx.send(wrap(buf[..n].to_vec())).is_err() {
+                            return;
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(e) => break ToolEvent::Failed(e),
+                }
+            };
+            let _ = tx.send(last);
+        });
+    }
+
     let mut cmd = Command::new(bin);
-    cmd.args(args);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
-    cmd.output()
+    let mut child = cmd.spawn()?;
+
+    let (tx, rx) = mpsc::channel();
+    if let Some(pipe) = child.stdout.take() {
+        pump(pipe, ToolEvent::Out, tx.clone());
+    }
+    if let Some(pipe) = child.stderr.take() {
+        pump(pipe, ToolEvent::Err, tx.clone());
+    }
+    drop(tx);
+
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    let mut open = 2;
+    let mut deadline = Instant::now() + limit;
+    let failure = loop {
+        if open == 0 {
+            break None;
+        }
+        match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(ToolEvent::Out(chunk)) => {
+                if advanced(&chunk) {
+                    deadline = Instant::now() + limit;
+                }
+                stdout.extend(chunk);
+            }
+            Ok(ToolEvent::Err(chunk)) => stderr.extend(chunk),
+            Ok(ToolEvent::Closed) => open -= 1,
+            Ok(ToolEvent::Failed(e)) => break Some(e),
+            Err(RecvTimeoutError::Timeout) => {
+                break Some(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    format!("{bin} made no progress for {} seconds", limit.as_secs()),
+                ));
+            }
+            Err(RecvTimeoutError::Disconnected) => break None,
+        }
+    };
+    if let Some(e) = failure {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(e);
+    }
+    Ok(Output {
+        status: child.wait()?,
+        stdout,
+        stderr,
+    })
 }
 
 pub fn classify_ext(ext: &str) -> &'static str {
@@ -91,7 +217,7 @@ pub struct CheckConfig {
 
 #[derive(Debug, Clone)]
 pub struct CheckResult {
-    pub status: String, // "ok" | "warn" | "error"
+    pub status: String, // "ok" | "warn" | "error" | "unverified"
     pub code: String,
     pub message: String,
     pub details_json: String,
@@ -113,6 +239,30 @@ impl CheckResult {
             code: code.to_string(),
             message: message.into(),
             details_json: details.to_string(),
+        }
+    }
+
+    /// The check the run asked for could not be done, so the file is neither
+    /// healthy nor known to be damaged.
+    pub fn unverified(
+        code: &str,
+        message: impl Into<String>,
+        details: serde_json::Value,
+    ) -> Self {
+        Self {
+            status: "unverified".to_string(),
+            code: code.to_string(),
+            message: message.into(),
+            details_json: details.to_string(),
+        }
+    }
+
+    /// Keeps this result's warning when a deeper check finds nothing wrong.
+    fn unless_warned(self, deeper: CheckResult) -> CheckResult {
+        if self.status == "warn" && deeper.status == "ok" {
+            self
+        } else {
+            deeper
         }
     }
 
@@ -186,20 +336,17 @@ pub fn check_file(path: &Path, ext: &str, size_bytes: u64, cfg: &CheckConfig) ->
     };
 
     if is_all_zero(&head) {
+        let len = 65_536.min(size_bytes as usize);
         let mut all_zero = true;
-        if size_bytes > 65_536 {
-            let mid_off = size_bytes / 2;
-            if let Ok(mid) = read_slice(&mut file, mid_off, 65_536.min((size_bytes - mid_off) as usize)) {
-                if !is_all_zero(&mid) {
-                    all_zero = false;
-                }
-            }
-            let tail_len = 65_536.min(size_bytes as usize);
-            if all_zero {
-                if let Ok(tail) = read_slice(&mut file, size_bytes - tail_len as u64, tail_len) {
-                    if !is_all_zero(&tail) {
-                        all_zero = false;
-                    }
+        for offset in [size_bytes / 2, size_bytes - len as u64] {
+            match read_slice(&mut file, offset, len) {
+                Ok(sample) => all_zero &= sample.iter().all(|&b| b == 0),
+                Err(e) => {
+                    return CheckResult::error(
+                        "io_error",
+                        format!("Read error inside the file: {e}"),
+                        json!({ "offset": offset }),
+                    );
                 }
             }
         }
@@ -220,8 +367,8 @@ pub fn check_file(path: &Path, ext: &str, size_bytes: u64, cfg: &CheckConfig) ->
 
     // Tier 2: Full photo pixel decode + video ffprobe & start/end decode
     let t2 = match media_kind {
-        "photo" => check_photo_tier2(path, ext, cfg, t1),
-        "video" => check_video_tier2(path, ext, cfg, t1),
+        "photo" => t1.clone().unless_warned(check_photo_tier2(path, ext, cfg, t1)),
+        "video" => t1.clone().unless_warned(check_video_tier2(path, ext, cfg)),
         _ => t1,
     };
 
@@ -533,30 +680,86 @@ fn check_heic_tier1(file: &mut File, size_bytes: u64, head: &[u8]) -> CheckResul
     }
 }
 
+/// Decodes every pixel of a JPEG. The usual lenient decoding fills damaged parts
+/// with garbage and reports success, so this one is strict.
+fn check_jpeg_pixels(path: &Path) -> CheckResult {
+    let data = match std::fs::read(path) {
+        Ok(data) => data,
+        Err(e) => {
+            return CheckResult::error(
+                "io_error",
+                format!("Cannot read the whole file: {e}"),
+                json!({ "os_error": e.to_string() }),
+            );
+        }
+    };
+    let options = DecoderOptions::default()
+        .set_strict_mode(true)
+        .set_max_width(usize::from(u16::MAX))
+        .set_max_height(usize::from(u16::MAX));
+    let mut decoder = JpegDecoder::new_with_options(ZCursor::new(data.as_slice()), options);
+    match decoder.decode() {
+        Ok(_) => {
+            let (w, h) = decoder.dimensions().unwrap_or_default();
+            CheckResult::ok(
+                "ok",
+                format!("Full pixel decode OK ({w}×{h})"),
+                json!({ "width": w, "height": h }),
+            )
+        }
+        Err(e @ (DecodeErrors::Unsupported(_) | DecodeErrors::LargeDimensions(_))) => {
+            CheckResult::unverified(
+                "unsupported_format",
+                format!("This kind of JPEG cannot be decoded here: {e:?}"),
+                json!({ "error": format!("{e:?}") }),
+            )
+        }
+        Err(e) => CheckResult::error(
+            "decode_error",
+            format!("JPEG picture data is damaged: {e:?}"),
+            json!({ "error": format!("{e:?}") }),
+        ),
+    }
+}
+
 fn check_photo_tier2(path: &Path, ext: &str, cfg: &CheckConfig, t1: CheckResult) -> CheckResult {
     match ext {
-        ".jpg" | ".jpeg" | ".png" | ".gif" | ".tif" | ".tiff" | ".webp" | ".bmp" => {
-            match image::open(path) {
-                Ok(img) => {
-                    let w = img.width();
-                    let h = img.height();
-                    if w == 0 || h == 0 {
-                        CheckResult::error("decode_error", "Decoded image has 0x0 dimensions", json!({}))
-                    } else {
-                        CheckResult::ok(
-                            "ok",
-                            format!("Full pixel decode OK ({w}×{h})"),
-                            json!({ "width": w, "height": h }),
-                        )
-                    }
+        ".jpg" | ".jpeg" => check_jpeg_pixels(path),
+        ".png" | ".gif" | ".tif" | ".tiff" | ".webp" | ".bmp" => match image::open(path) {
+            Ok(img) => {
+                let (w, h) = (img.width(), img.height());
+                if w == 0 || h == 0 {
+                    return CheckResult::error(
+                        "decode_error",
+                        "Decoded image has 0x0 dimensions",
+                        json!({}),
+                    );
                 }
-                Err(e) => CheckResult::error(
-                    "decode_error",
-                    format!("Image pixel decode failed: {e}"),
-                    json!({ "error": e.to_string(), "tier1_code": t1.code }),
-                ),
+                // Only PNG carries checksums. The others can decode to a wrong picture.
+                let note = if ext == ".png" {
+                    ""
+                } else {
+                    "; this format cannot show damage inside the picture"
+                };
+                CheckResult::ok(
+                    "ok",
+                    format!("Full pixel decode OK ({w}×{h}){note}"),
+                    json!({ "width": w, "height": h, "detects_pixel_damage": ext == ".png" }),
+                )
             }
-        }
+            Err(e @ (image::ImageError::Unsupported(_) | image::ImageError::Limits(_))) => {
+                CheckResult::unverified(
+                    "unsupported_format",
+                    format!("This kind of image cannot be decoded here: {e}"),
+                    json!({ "error": e.to_string() }),
+                )
+            }
+            Err(e) => CheckResult::error(
+                "decode_error",
+                format!("Image pixel decode failed: {e}"),
+                json!({ "error": e.to_string(), "tier1_code": t1.code }),
+            ),
+        },
         ".heic" | ".heif" | ".arw" | ".cr2" | ".nef" | ".dng" => {
             let p = path.to_string_lossy();
             if cfg.tools.magick {
@@ -577,7 +780,7 @@ fn check_photo_tier2(path: &Path, ext: &str, cfg: &CheckConfig, t1: CheckResult)
                             json!({ "stderr": err }),
                         )
                     }
-                    Err(e) => CheckResult::warn("tool_error", format!("Failed to launch magick: {e}"), json!({})),
+                    Err(e) => tool_failed("ImageMagick", &e),
                 }
             } else if cfg.tools.ffmpeg {
                 match run_tool_output("ffmpeg", &["-v", "error", "-i", &p, "-frames:v", "1", "-f", "null", "-"]) {
@@ -588,17 +791,35 @@ fn check_photo_tier2(path: &Path, ext: &str, cfg: &CheckConfig, t1: CheckResult)
                         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
                         CheckResult::error("decode_error", format!("FFmpeg decode failed: {}", first_line(&err)), json!({ "stderr": err }))
                     }
-                    Err(e) => CheckResult::warn("tool_error", format!("Failed to launch ffmpeg: {e}"), json!({})),
+                    Err(e) => tool_failed("ffmpeg", &e),
                 }
             } else {
-                t1
+                tool_missing("ImageMagick or ffmpeg")
             }
         }
         _ => t1,
     }
 }
 
-fn check_video_tier2(path: &Path, ext: &str, cfg: &CheckConfig, t1: CheckResult) -> CheckResult {
+/// The file passed the structure check, but a tool the tier needs is not there.
+fn tool_missing(tool: &str) -> CheckResult {
+    CheckResult::unverified(
+        "tool_missing",
+        format!("Only the structure was checked: {tool} is not installed"),
+        json!({ "missing": tool }),
+    )
+}
+
+/// A tool did not start, or was stopped because it hung.
+fn tool_failed(tool: &str, e: &std::io::Error) -> CheckResult {
+    CheckResult::unverified(
+        "tool_error",
+        format!("Only partly checked: {tool} did not finish ({e})"),
+        json!({ "tool": tool, "error": e.to_string() }),
+    )
+}
+
+fn check_video_tier2(path: &Path, ext: &str, cfg: &CheckConfig) -> CheckResult {
     let p = path.to_string_lossy();
     let mut probe_details = json!({});
 
@@ -678,73 +899,39 @@ fn check_video_tier2(path: &Path, ext: &str, cfg: &CheckConfig, t1: CheckResult)
                 );
             }
             Err(e) => {
-                return CheckResult::warn("tool_error", format!("Failed to launch ffprobe: {e}"), json!({}));
+                return tool_failed("ffprobe", &e);
             }
         }
     } else {
-        return t1;
+        return tool_missing("ffprobe");
     }
 
     // Fast head + tail frame decode via ffmpeg (ignores unknown proprietary tracks such as Insta360 gyro streams).
-    if cfg.tools.ffmpeg {
-        // Head 1s
-        if let Ok(out) = run_tool_output(
-            "ffmpeg",
-            &[
-                "-v",
-                "error",
-                "-i",
-                &p,
-                "-map",
-                "0:v:0",
-                "-map",
-                "0:a:0?",
-                "-ignore_unknown",
-                "-t",
-                "1",
-                "-f",
-                "null",
-                "-",
-            ],
-        ) {
-            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-            if !out.status.success() || !err.is_empty() {
-                return CheckResult::error(
-                    "video_stream_error",
-                    format!("Head decode error: {}", first_line(&err)),
-                    json!({ "probe": probe_details, "stderr": err }),
-                );
+    if !cfg.tools.ffmpeg {
+        return tool_missing("ffmpeg");
+    }
+    let parts: [(&str, &[&str], &[&str]); 2] = [
+        ("Head", &[], &["-t", "1"]),
+        ("Tail", &["-sseof", "-1.5"], &[]),
+    ];
+    for (part, before, after) in parts {
+        let mut args = vec!["-v", "error"];
+        args.extend(before);
+        args.extend(["-i", &p, "-map", "0:v:0", "-map", "0:a:0?", "-ignore_unknown"]);
+        args.extend(after);
+        args.extend(["-f", "null", "-"]);
+        match run_tool_output("ffmpeg", &args) {
+            Ok(out) => {
+                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                if !out.status.success() || !err.is_empty() {
+                    return CheckResult::error(
+                        "video_stream_error",
+                        format!("{part} decode error: {}", first_line(&err)),
+                        json!({ "probe": probe_details, "stderr": err }),
+                    );
+                }
             }
-        }
-
-        // Tail 1.5s
-        if let Ok(out) = run_tool_output(
-            "ffmpeg",
-            &[
-                "-v",
-                "error",
-                "-sseof",
-                "-1.5",
-                "-i",
-                &p,
-                "-map",
-                "0:v:0",
-                "-map",
-                "0:a:0?",
-                "-ignore_unknown",
-                "-f",
-                "null",
-                "-",
-            ],
-        ) {
-            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-            if !out.status.success() || !err.is_empty() {
-                return CheckResult::error(
-                    "video_stream_error",
-                    format!("Tail decode error: {}", first_line(&err)),
-                    json!({ "probe": probe_details, "stderr": err }),
-                );
-            }
+            Err(e) => return tool_failed("ffmpeg", &e),
         }
     }
 
@@ -764,11 +951,11 @@ fn check_video_tier3(path: &Path, cfg: &CheckConfig, t2: CheckResult) -> CheckRe
         return t2;
     }
     let p = path.to_string_lossy();
-    match run_tool_output(
-        "ffmpeg",
-        &[
+    match run_ffmpeg_decode(&[
             "-v",
             "error",
+            "-progress",
+            "pipe:1",
             "-i",
             &p,
             "-map",
@@ -779,8 +966,7 @@ fn check_video_tier3(path: &Path, cfg: &CheckConfig, t2: CheckResult) -> CheckRe
             "-f",
             "null",
             "-",
-        ],
-    ) {
+    ]) {
         Ok(out) => {
             let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
             if !out.status.success() || !err.is_empty() {
@@ -789,23 +975,25 @@ fn check_video_tier3(path: &Path, cfg: &CheckConfig, t2: CheckResult) -> CheckRe
                     format!("Full-stream decode error: {}", first_line(&err)),
                     json!({ "stderr": err, "tier2": t2.details_json }),
                 )
+            } else if t2.status == "unverified" {
+                // Without ffprobe, decoding the whole stream still checks all of it.
+                CheckResult::ok("ok", "Full stream decode OK", json!({}))
             } else {
-                CheckResult::ok(
+                t2.clone().unless_warned(CheckResult::ok(
                     "ok",
                     format!("Full stream decode OK ({})", t2.message),
                     serde_json::from_str(&t2.details_json).unwrap_or_else(|_| json!({})),
-                )
+                ))
             }
         }
-        Err(e) => CheckResult::warn("tool_error", format!("Failed to run ffmpeg: {e}"), json!({})),
+        Err(e) => tool_failed("ffmpeg", &e),
     }
 }
 
 pub fn read_slice(file: &mut File, offset: u64, len: usize) -> std::io::Result<Vec<u8>> {
     file.seek(SeekFrom::Start(offset))?;
-    let mut buf = vec![0u8; len];
-    let n = file.read(&mut buf)?;
-    buf.truncate(n);
+    let mut buf = Vec::with_capacity(len);
+    file.take(len as u64).read_to_end(&mut buf)?;
     Ok(buf)
 }
 
@@ -886,11 +1074,108 @@ fn first_line(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_files::{TempDir, blank_middle, noisy, noisy_jpeg};
+    use image::ImageFormat;
     use std::io::Write;
+
+    const NO_TOOLS: ToolAvailability = ToolAvailability {
+        ffmpeg: false,
+        ffprobe: false,
+        magick: false,
+        exiftool: false,
+    };
+
+    /// Checks a file of this name and content.
+    fn check(name: &str, data: &[u8], tier: AuditTier, tools: ToolAvailability) -> CheckResult {
+        let dir = TempDir::new();
+        let path = dir.path().join(name);
+        std::fs::write(&path, data).unwrap();
+        let ext = &name[name.rfind('.').unwrap()..];
+        let cfg = CheckConfig {
+            tier,
+            tiny_photo_bytes: 16,
+            tiny_video_bytes: 16,
+            tools,
+        };
+        check_file(&path, ext, data.len() as u64, &cfg)
+    }
+
+    fn container(boxes: &[&[u8; 4]]) -> Vec<u8> {
+        let mut data = Vec::new();
+        for name in boxes {
+            data.extend_from_slice(&24u32.to_be_bytes());
+            data.extend_from_slice(*name);
+            data.extend_from_slice(&[1; 16]);
+        }
+        data
+    }
+
+    #[test]
+    fn finds_damage_inside_a_jpeg() {
+        let good = noisy_jpeg();
+        assert_eq!(check("a.jpg", &good, AuditTier::Tier2, NO_TOOLS).status, "ok");
+        let damaged = check("a.jpg", &blank_middle(good), AuditTier::Tier2, NO_TOOLS);
+        assert_eq!((damaged.status.as_str(), damaged.code.as_str()), ("error", "decode_error"));
+    }
+
+    #[test]
+    fn finds_damage_inside_a_png() {
+        let good = noisy(ImageFormat::Png);
+        assert_eq!(check("a.png", &good, AuditTier::Tier2, NO_TOOLS).status, "ok");
+        let damaged = check("a.png", &blank_middle(good), AuditTier::Tier2, NO_TOOLS);
+        assert_eq!(damaged.code, "decode_error");
+    }
+
+    #[test]
+    fn says_when_a_format_cannot_show_damage() {
+        let tiff = noisy(ImageFormat::Tiff);
+        let result = check("a.tif", &tiff, AuditTier::Tier2, NO_TOOLS);
+        assert_eq!(result.status, "ok");
+        assert!(result.message.contains("cannot show damage"), "{}", result.message);
+    }
+
+    #[test]
+    fn a_missing_tool_is_not_a_healthy_file() {
+        let video = container(&[b"ftyp", b"moov", b"mdat"]);
+        let heic = container(&[b"ftyp", b"meta"]);
+        let only_ffprobe = ToolAvailability { ffprobe: true, ..NO_TOOLS };
+        assert_eq!(check("a.mp4", &video, AuditTier::Tier1, NO_TOOLS).status, "ok");
+        for tier in [AuditTier::Tier2, AuditTier::Tier3] {
+            for (name, data) in [("a.mp4", &video), ("a.heic", &heic)] {
+                let result = check(name, data, tier, NO_TOOLS);
+                assert_eq!((result.status.as_str(), result.code.as_str()), ("unverified", "tool_missing"));
+            }
+        }
+        // ffprobe may not be installed here, or may reject this file, but it is never healthy.
+        assert_ne!(check("a.mp4", &video, AuditTier::Tier2, only_ffprobe).status, "ok");
+    }
+
+    #[test]
+    fn a_deeper_check_keeps_an_earlier_warning() {
+        let mut gif = noisy(ImageFormat::Gif);
+        assert_eq!(gif.pop(), Some(0x3B));
+        let result = check("a.gif", &gif, AuditTier::Tier2, NO_TOOLS);
+        assert_ne!(result.status, "ok", "{}", result.message);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn stops_a_tool_that_hangs() {
+        let started = Instant::now();
+        let limit = Duration::from_millis(300);
+        let hung = run_tool("ping", &["-n", "20", "127.0.0.1"], limit, |_| false);
+        assert_eq!(hung.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(5));
+
+        // One that keeps getting further may take longer than the limit.
+        let limit = Duration::from_millis(2500);
+        let slow = run_tool("ping", &["-n", "4", "127.0.0.1"], limit, |_| true).unwrap();
+        assert!(slow.status.success() && !slow.stdout.is_empty());
+    }
 
     #[test]
     fn detects_zero_and_all_null_and_truncated_jpeg() {
-        let dir = std::env::temp_dir().join("archive_auditor_unit_tests");
+        let dir = std::env::temp_dir().join("trust_issues_unit_tests");
         let _ = std::fs::create_dir_all(&dir);
 
         let cfg = CheckConfig {

@@ -8,6 +8,7 @@
     formatDuration,
     formatNumber,
     formatTime,
+    statusLabel,
     tierLabel,
   } from './format.js';
 
@@ -111,6 +112,10 @@
               <span class="summary-label">Errors</span>
               <strong>{formatNumber(running ? snapshot.error_count : activeRun?.error_count)}</strong>
             </div>
+            <div>
+              <span class="summary-label">Not fully checked</span>
+              <strong>{formatNumber(running ? snapshot.unverified_count : activeRun?.unverified_count)}</strong>
+            </div>
           </div>
 
           {#if running}
@@ -144,7 +149,7 @@
             <div class="log-row">
               <span class="log-badge" data-level={entry.level}>
                 <Icon
-                  name={entry.level === 'error' || entry.level === 'warn'
+                  name={['error', 'warn', 'unverified'].includes(entry.level)
                     ? 'priority'
                     : entry.level === 'ok'
                       ? 'check'
@@ -170,7 +175,7 @@
         <div class="insp-card">
           <div class="insp-top">
             <span class={`pill pill-${selectedFinding.status}`}>
-              {selectedFinding.status === 'ok' ? 'Healthy' : selectedFinding.status === 'warn' ? 'Warning' : 'Error'}
+              {statusLabel(selectedFinding.status)}
             </span>
             <span class="insp-code">{codeLabel(selectedFinding.code)}</span>
           </div>
@@ -185,7 +190,7 @@
               onclick={() => onOpenPreview(selectedFinding)}
               title="Open full viewer"
             >
-              <img src={previewUrl(selectedFinding.rel_path)} alt={selectedFinding.rel_path} loading="lazy" />
+              <img src={previewUrl(selectedFinding)} alt={selectedFinding.rel_path} loading="lazy" />
               <span class="preview-cap">
                 {selectedFinding.media_kind === 'video' ? 'First video frame · Click to enlarge' : 'Click to inspect pixels'}
               </span>
@@ -193,7 +198,7 @@
           {/if}
 
           <div class="insp-actions">
-            <button type="button" class="button secondary compact" onclick={() => onRevealFile(selectedFinding.rel_path)}>
+            <button type="button" class="button secondary compact" onclick={() => onRevealFile(selectedFinding)}>
               <Icon name="folder" size={16} />
               Reveal in Explorer
             </button>
@@ -255,7 +260,7 @@
             <button type="button" class="hist-main" onclick={() => onSelectRun(run.id)}>
               <div class="hist-top">
                 <span class="hist-tier">{tierLabel(run.tier)}</span>
-                <span class={`pill pill-${run.error_count > 0 ? 'error' : run.warn_count > 0 ? 'warn' : run.status === 'completed' ? 'ok' : 'neutral'}`}>
+                <span class={`pill pill-${run.error_count > 0 ? 'error' : run.unverified_count > 0 ? 'unverified' : run.warn_count > 0 ? 'warn' : run.status === 'completed' && run.checked_files > 0 ? 'ok' : 'neutral'}`}>
                   {run.status}
                 </span>
               </div>
@@ -269,6 +274,10 @@
                 <span>{formatNumber(run.warn_count)} warn</span>
                 <span>·</span>
                 <span>{formatNumber(run.error_count)} err</span>
+                {#if run.unverified_count > 0}
+                  <span>·</span>
+                  <span>{formatNumber(run.unverified_count)} not fully checked</span>
+                {/if}
               </div>
             </button>
             {#if run.status === 'stopped' && run.checked_files < run.total_files && !running}
@@ -570,7 +579,8 @@
     color: var(--color-success);
   }
 
-  .log-badge[data-level='warn'] {
+  .log-badge[data-level='warn'],
+  .log-badge[data-level='unverified'] {
     background: var(--color-alert-fill);
     color: var(--color-alert-fill-ink);
   }
