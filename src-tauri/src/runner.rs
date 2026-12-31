@@ -1,7 +1,5 @@
 use crate::db::{AppSettings, Database, NewFinding, RunRecord, RunTotals};
-use crate::media::{
-    AuditTier, CheckConfig, CheckResult, ToolAvailability, check_file, media_kind,
-};
+use crate::media::{AuditTier, CheckConfig, CheckResult, ToolAvailability, check_file, media_kind};
 use anyhow::{Context, Result};
 use chrono::Utc;
 use rayon::prelude::*;
@@ -159,7 +157,11 @@ impl FileWork {
             abs_path: path.to_path_buf(),
             rel_path: rel.to_string_lossy().replace('/', "\\"),
             folder,
-            ext: if kind == "folder" { String::new() } else { normalized_ext(path) },
+            ext: if kind == "folder" {
+                String::new()
+            } else {
+                normalized_ext(path)
+            },
             media_kind: kind.to_string(),
             size_bytes: 0,
             mtime_unix: 0,
@@ -286,12 +288,14 @@ impl AuditRunner {
                 _ => f_entry.other_count += 1,
             }
 
-            let e_entry = ext_map.entry((ext.clone(), kind)).or_insert_with(|| ExtInventory {
-                ext,
-                media_kind: kind.to_string(),
-                count: 0,
-                total_bytes: 0,
-            });
+            let e_entry = ext_map
+                .entry((ext.clone(), kind))
+                .or_insert_with(|| ExtInventory {
+                    ext,
+                    media_kind: kind.to_string(),
+                    count: 0,
+                    total_bytes: 0,
+                });
             e_entry.count += 1;
             e_entry.total_bytes += size;
         }
@@ -357,13 +361,9 @@ impl AuditRunner {
             }
             None => {
                 let rid = Uuid::new_v4().to_string();
-                let run = self.db.create_run(
-                    &rid,
-                    &target_root,
-                    tier.as_str(),
-                    &selected_folders,
-                    0,
-                )?;
+                let run =
+                    self.db
+                        .create_run(&rid, &target_root, tier.as_str(), &selected_folders, 0)?;
                 (run, HashSet::new(), RunTotals::default())
             }
         };
@@ -900,7 +900,10 @@ mod tests {
         // Half the files are done, but the videos that are left are most of the bytes.
         let (files, bytes) = ((100, 100), (1_000, 99_000));
         assert_eq!(time_left(AuditTier::Tier1, 20.0, files, bytes), Some(20.0));
-        assert_eq!(time_left(AuditTier::Tier2, 20.0, files, bytes), Some(1980.0));
+        assert_eq!(
+            time_left(AuditTier::Tier2, 20.0, files, bytes),
+            Some(1980.0)
+        );
         assert_eq!(time_left(AuditTier::Tier2, 5.0, files, bytes), None);
         assert_eq!(time_left(AuditTier::Tier2, 20.0, (200, 0), (9, 0)), None);
     }
@@ -917,7 +920,11 @@ mod tests {
         let resumed = audit(&runner, &second, Some(run.id.clone()));
 
         assert_eq!((resumed.checked_files, resumed.total_files), (3, 3));
-        assert!(findings(&runner, &run.id).iter().all(|f| f.rel_path != "x.jpg"));
+        assert!(
+            findings(&runner, &run.id)
+                .iter()
+                .all(|f| f.rel_path != "x.jpg")
+        );
     }
 
     #[test]
@@ -980,7 +987,10 @@ mod tests {
 
         other.execute_batch("DROP TRIGGER full;").unwrap();
         let resumed = audit(&runner, &root, Some(run.id));
-        assert_eq!((resumed.status.as_str(), resumed.ok_count), ("completed", 1));
+        assert_eq!(
+            (resumed.status.as_str(), resumed.ok_count),
+            ("completed", 1)
+        );
         assert_eq!(resumed.notes, None);
     }
 
@@ -1021,7 +1031,10 @@ mod tests {
 
         assert_eq!((run.ok_count, run.unverified_count), (1, 1));
         let found = findings(&runner, &run.id);
-        assert_eq!((found[0].rel_path.as_str(), found[0].code.as_str()), ("locked", "unreadable"));
+        assert_eq!(
+            (found[0].rel_path.as_str(), found[0].code.as_str()),
+            ("locked", "unreadable")
+        );
         assert_eq!(found[0].folder, "locked");
     }
 }

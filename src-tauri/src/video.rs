@@ -58,8 +58,9 @@ impl Container {
 
     /// What a file is by its first bytes. The more of them, the surer.
     pub fn detect(head: &[u8]) -> Option<Self> {
-        const ISO_BOXES: [&[u8]; 7] =
-            [b"ftyp", b"moov", b"mdat", b"wide", b"free", b"skip", b"pnot"];
+        const ISO_BOXES: [&[u8]; 7] = [
+            b"ftyp", b"moov", b"mdat", b"wide", b"free", b"skip", b"pnot",
+        ];
         if head.get(4..8).is_some_and(|name| ISO_BOXES.contains(&name)) {
             return Some(Self::Iso);
         }
@@ -142,7 +143,9 @@ fn asf_end(head: &[u8]) -> Option<u64> {
         0xA1, 0xDC, 0xAB, 0x8C, 0x47, 0xA9, 0xCF, 0x11, 0x8E, 0xE4, 0x00, 0xC0, 0x0C, 0x20, 0x53,
         0x65,
     ];
-    let at = head.windows(16).position(|bytes| bytes == FILE_PROPERTIES)?;
+    let at = head
+        .windows(16)
+        .position(|bytes| bytes == FILE_PROPERTIES)?;
     let length = u64::from_le_bytes(head.get(at + 40..at + 48)?.try_into().ok()?);
     // A live broadcast does not know its length.
     let live = head.get(at + 88)? & 1 == 1;
@@ -151,12 +154,22 @@ fn asf_end(head: &[u8]) -> Option<u64> {
 
 /// Where the last part of an MXF file starts. How long that part is, is not said.
 fn mxf_end(head: &[u8]) -> Option<u64> {
-    let start = head.windows(MXF_START.len()).position(|bytes| bytes == MXF_START)?;
+    let start = head
+        .windows(MXF_START.len())
+        .position(|bytes| bytes == MXF_START)?;
     let length = start + 16;
     let long = *head.get(length)?;
-    let content = length + 1 + if long & 0x80 != 0 { usize::from(long & 0x7F) } else { 0 };
+    let content = length
+        + 1
+        + if long & 0x80 != 0 {
+            usize::from(long & 0x7F)
+        } else {
+            0
+        };
     // 0 when the recorder did not come back to fill it in.
-    Some(u64::from_be_bytes(head.get(content + 24..content + 32)?.try_into().ok()?))
+    Some(u64::from_be_bytes(
+        head.get(content + 24..content + 32)?.try_into().ok()?,
+    ))
 }
 
 /// DV is pictures of one length and nothing else.
@@ -216,8 +229,10 @@ impl Manner {
 }
 
 /// Makes ffmpeg log a picture each half second, which dates the errors between them.
-pub const MARKS: [&str; 2] =
-    ["-vf", "select='isnan(prev_selected_t)+gte(abs(t-prev_selected_t),0.5)',showinfo=checksum=0"];
+pub const MARKS: [&str; 2] = [
+    "-vf",
+    "select='isnan(prev_selected_t)+gte(abs(t-prev_selected_t),0.5)',showinfo=checksum=0",
+];
 /// Needed for [`MARKS`] to be logged, with the level of each line to tell them apart.
 pub const MARKS_LOG: [&str; 4] = ["-hide_banner", "-nostats", "-v", "level+info"];
 
@@ -253,16 +268,24 @@ impl DecodeLog {
             }
             if !marked {
                 log.errors.push((0, without_addresses(line)));
-            } else if let Some((_, time)) =
-                line.split_once("pts_time:").filter(|_| line.starts_with("[Parsed_showinfo"))
+            } else if let Some((_, time)) = line
+                .split_once("pts_time:")
+                .filter(|_| line.starts_with("[Parsed_showinfo"))
             {
-                let time = time.split_whitespace().next().and_then(|t| t.parse::<f64>().ok());
+                let time = time
+                    .split_whitespace()
+                    .next()
+                    .and_then(|t| t.parse::<f64>().ok());
                 log.marks.extend(time);
-            } else if let Some(level) =
-                ["[error] ", "[fatal] ", "[panic] "].iter().find(|level| line.contains(**level))
+            } else if let Some(level) = ["[error] ", "[fatal] ", "[panic] "]
+                .iter()
+                .find(|level| line.contains(**level))
                 && line.starts_with('[')
             {
-                log.errors.push((log.marks.len(), without_addresses(&line.replacen(level, "", 1))));
+                log.errors.push((
+                    log.marks.len(),
+                    without_addresses(&line.replacen(level, "", 1)),
+                ));
             }
         }
         log
@@ -274,12 +297,20 @@ impl DecodeLog {
 
     /// The first error once a decoder that started somewhere inside has settled.
     pub fn first_settled_error(&self) -> Option<&str> {
-        self.errors.iter().find(|(at, _)| *at >= SETTLED).map(|(_, text)| text.as_str())
+        self.errors
+            .iter()
+            .find(|(at, _)| *at >= SETTLED)
+            .map(|(_, text)| text.as_str())
     }
 
     /// The errors for the report, but not all of the thousands there may be.
     pub fn error_text(&self) -> String {
-        let lines: Vec<_> = self.errors.iter().take(40).map(|(_, text)| text.as_str()).collect();
+        let lines: Vec<_> = self
+            .errors
+            .iter()
+            .take(40)
+            .map(|(_, text)| text.as_str())
+            .collect();
         lines.join("\n")
     }
 
@@ -319,7 +350,10 @@ impl DecodeLog {
         // The marks of a slow video are further apart.
         let step = if fps > 0.0 { (1.0 / fps).max(0.5) } else { 0.5 };
         let gaps = self.marks.windows(2).map(|pair| pair[1] - pair[0]);
-        let gaps = gaps.filter(|gap| with_gaps && *gap > 3.0 * step).map(|gap| gap - step).sum::<f64>();
+        let gaps = gaps
+            .filter(|gap| with_gaps && *gap > 3.0 * step)
+            .map(|gap| gap - step)
+            .sum::<f64>();
         let missing = gaps + (duration - (last - first) - step).max(0.0);
         (missing > 1.0).then_some(missing)
     }
@@ -330,7 +364,9 @@ fn without_addresses(line: &str) -> String {
     let mut parts = line.split(" @ ");
     let mut text = parts.next().unwrap_or_default().to_string();
     for part in parts {
-        let address = part.find(|c: char| !c.is_ascii_hexdigit()).unwrap_or(part.len());
+        let address = part
+            .find(|c: char| !c.is_ascii_hexdigit())
+            .unwrap_or(part.len());
         if address == 0 || !part[address..].starts_with(']') {
             text.push_str(" @ ");
             text.push_str(part);
@@ -342,8 +378,9 @@ fn without_addresses(line: &str) -> String {
 }
 
 pub fn is_about_sound(error: &str) -> bool {
-    const DECODERS: [&str; 8] =
-        ["[ac3", "[eac3", "[mp2]", "[mp3", "[dca", "[aac", "[truehd", "[pcm"];
+    const DECODERS: [&str; 8] = [
+        "[ac3", "[eac3", "[mp2]", "[mp3", "[dca", "[aac", "[truehd", "[pcm",
+    ];
     error.contains("[aist#") || DECODERS.iter().any(|decoder| error.starts_with(decoder))
 }
 
@@ -358,9 +395,20 @@ mod tests {
             packets[start] = b'G';
         }
         assert_eq!(Container::detect(&packets), Some(Container::MpegTransport));
-        assert_eq!(Container::detect(b"\0\0\x01\xBA\x44\0"), Some(Container::MpegProgram));
-        assert_eq!(Container::detect(b"RIFF\0\0\0\0AMV LIST"), Some(Container::Avi));
-        for other in [&b"RIFF\0\0\0\0WEBPVP8 "[..], b"export const GGGG = 1;", &[0; 4096], b""] {
+        assert_eq!(
+            Container::detect(b"\0\0\x01\xBA\x44\0"),
+            Some(Container::MpegProgram)
+        );
+        assert_eq!(
+            Container::detect(b"RIFF\0\0\0\0AMV LIST"),
+            Some(Container::Avi)
+        );
+        for other in [
+            &b"RIFF\0\0\0\0WEBPVP8 "[..],
+            b"export const GGGG = 1;",
+            &[0; 4096],
+            b"",
+        ] {
             assert_eq!(Container::detect(other), None);
         }
     }
@@ -369,20 +417,41 @@ mod tests {
     fn tells_damage_from_where_a_recording_stops() {
         let log = |errors: &[usize]| DecodeLog {
             marks: (0..20).map(|i| f64::from(i) / 2.0).collect(),
-            errors: errors.iter().map(|at| (*at, "ac-tex damaged".to_string())).collect(),
+            errors: errors
+                .iter()
+                .map(|at| (*at, "ac-tex damaged".to_string()))
+                .collect(),
         };
         let damaged = Verdict::Damaged("ac-tex damaged");
         assert_eq!(log(&[0, 0]).judge_recording(true, true), Verdict::Fine);
-        assert_eq!(log(&[2]).judge_recording(true, true), Verdict::RoughStart("ac-tex damaged"));
+        assert_eq!(
+            log(&[2]).judge_recording(true, true),
+            Verdict::RoughStart("ac-tex damaged")
+        );
         assert_eq!(log(&[2]).judge_recording(false, true), Verdict::Fine);
-        assert_eq!(log(&[0, 19]).judge_recording(true, true), Verdict::RoughEnd("ac-tex damaged"));
+        assert_eq!(
+            log(&[0, 19]).judge_recording(true, true),
+            Verdict::RoughEnd("ac-tex damaged")
+        );
         assert_eq!(log(&[19]).judge_recording(true, false), damaged);
         assert_eq!(log(&[0, 10, 20]).judge_recording(true, true), damaged);
-        assert_eq!(DecodeLog::default().judge_recording(true, true), Verdict::NoPicture);
+        assert_eq!(
+            DecodeLog::default().judge_recording(true, true),
+            Verdict::NoPicture
+        );
 
-        let sound = |at| DecodeLog { errors: vec![(at, "[ac3] incomplete frame".into())], ..log(&[]) };
-        assert!(matches!(sound(19).judge_recording(true, true), Verdict::RoughEnd(_)));
-        assert!(matches!(sound(10).judge_recording(true, true), Verdict::Damaged(_)));
+        let sound = |at| DecodeLog {
+            errors: vec![(at, "[ac3] incomplete frame".into())],
+            ..log(&[])
+        };
+        assert!(matches!(
+            sound(19).judge_recording(true, true),
+            Verdict::RoughEnd(_)
+        ));
+        assert!(matches!(
+            sound(10).judge_recording(true, true),
+            Verdict::Damaged(_)
+        ));
     }
 
     #[test]
@@ -394,7 +463,10 @@ mod tests {
             [Parsed_showinfo_1 @ 01] [info] n:   1 pts: 25 pts_time:1.04 duration: 1\n";
         let log = DecodeLog::parse(marked, true);
         assert_eq!(log.marks, [0.52, 1.04]);
-        assert_eq!(log.errors, [(1, "[mpeg2video] ac-tex damaged at 1 2".to_string())]);
+        assert_eq!(
+            log.errors,
+            [(1, "[mpeg2video] ac-tex damaged at 1 2".to_string())]
+        );
 
         let plain = b"[in#0 @ 01] Invalid stream index 2 for index at pos 528425\r\n\r\nbroken\r\n";
         assert_eq!(DecodeLog::parse(plain, false).first_error(), Some("broken"));
@@ -402,14 +474,24 @@ mod tests {
 
     #[test]
     fn notices_pictures_that_are_not_there() {
-        let marks = |times: &[f64]| DecodeLog { marks: times.to_vec(), errors: Vec::new() };
+        let marks = |times: &[f64]| DecodeLog {
+            marks: times.to_vec(),
+            errors: Vec::new(),
+        };
         let whole: Vec<f64> = (0..20).map(|i| f64::from(i) / 2.0).collect();
         assert_eq!(marks(&whole).missing_seconds(10.0, 25.0, true), None);
-        assert!(marks(&whole[..15]).missing_seconds(10.0, 25.0, false).is_some());
+        assert!(
+            marks(&whole[..15])
+                .missing_seconds(10.0, 25.0, false)
+                .is_some()
+        );
         let gap = [&whole[..8], &whole[14..]].concat();
         assert!(marks(&gap).missing_seconds(10.0, 25.0, true).is_some());
         assert_eq!(marks(&gap).missing_seconds(10.0, 25.0, false), None);
         // One picture every 4 seconds.
-        assert_eq!(marks(&[0.0, 4.0, 8.0, 12.0]).missing_seconds(16.0, 0.25, true), None);
+        assert_eq!(
+            marks(&[0.0, 4.0, 8.0, 12.0]).missing_seconds(16.0, 0.25, true),
+            None
+        );
     }
 }
