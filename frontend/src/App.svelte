@@ -41,6 +41,8 @@
   let tools = $state({ ffmpeg: false, ffprobe: false, magick: false, exiftool: false });
   let dbPath = $state('');
   let inventory = $state(null);
+  // The backup folder could not be read, such as one on a drive that is not connected.
+  let inventoryFailed = $state(false);
   let inventoryLoading = $state(false);
   let snapshot = $state({ running: false });
   let recentRuns = $state([]);
@@ -58,6 +60,34 @@
   let setupW = $state(Number(localStorage.getItem('aa-setup-w')) || 320);
   let sideW = $state(Number(localStorage.getItem('aa-side-w')) || 384);
   let resizing = $state('');
+
+  function setPaneWidth(which, width) {
+    if (which === 'left') setupW = Math.round(Math.max(264, Math.min(460, width)));
+    else sideW = Math.round(Math.max(300, Math.min(540, width)));
+  }
+
+  function savePaneWidths() {
+    localStorage.setItem('aa-setup-w', String(setupW));
+    localStorage.setItem('aa-side-w', String(sideW));
+  }
+
+  function resetPaneWidth(which) {
+    setPaneWidth(which, which === 'left' ? 320 : 384);
+    savePaneWidths();
+  }
+
+  function handleSplitterKey(which, event) {
+    if (event.key === 'Home') {
+      event.preventDefault();
+      resetPaneWidth(which);
+      return;
+    }
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    event.preventDefault();
+    const step = (event.shiftKey ? 32 : 16) * (event.key === 'ArrowRight' ? 1 : -1);
+    setPaneWidth(which, which === 'left' ? setupW + step : sideW - step);
+    savePaneWidths();
+  }
 
   let statusFilter = $state('issues');
   let folderFilter = $state('all');
@@ -155,8 +185,12 @@
       const inv = await scanInventory(targetRoot || settings.target_root);
       inventory = inv;
       selectedFolders = inv.folders.map((f) => f.name);
-    } catch (err) {
-      showToast(String(err));
+      inventoryFailed = false;
+    } catch {
+      // What was read before may be of another folder.
+      inventory = null;
+      selectedFolders = [];
+      inventoryFailed = true;
     } finally {
       inventoryLoading = false;
     }
@@ -185,6 +219,7 @@
       const data = await getRunDetail(runId);
       activeRun = data.run;
       folderProgress = data.folders || [];
+      dropNewLogs();
       logs = data.logs || [];
       await loadFindings();
     } catch (err) {
@@ -197,7 +232,7 @@
     if (findingsRefreshTimer) return;
     findingsRefreshTimer = setTimeout(async () => {
       findingsRefreshTimer = null;
-      await loadFindings();
+      await loadFindings(findings.length);
       if (activeRun?.id) {
         try {
           const data = await getRunDetail(activeRun.id);
@@ -210,9 +245,26 @@
     }, 650);
   }
 
+  const PAGE = 300;
+  // The most the backend gives at once.
+  const MAX_PAGE = 2000;
   let findingsRequest = 0;
-  async function loadFindings() {
+
+  // Loads the list from its start. count is how many files to show.
+  async function loadFindings(count = PAGE) {
     if (!activeRun?.id) return;
+    await fetchFindings(0, Math.min(MAX_PAGE, Math.max(PAGE, count)));
+  }
+
+  // The next files, once the list is scrolled to its end. During a run new findings
+  // move the others along, so the list is read again from its start, only longer.
+  async function loadMoreFindings() {
+    if (findingsLoading || findings.length >= findingsTotal) return;
+    if (!snapshot.running) await fetchFindings(findings.length, PAGE);
+    else if (findings.length < MAX_PAGE) await loadFindings(findings.length + PAGE);
+  }
+
+  async function fetchFindings(offset, limit) {
     const request = ++findingsRequest;
     findingsLoading = true;
     try {
@@ -221,13 +273,21 @@
         folder: folderFilter,
         code: codeFilter,
         q: searchQuery,
-        limit: 300,
-        offset: 0,
+        limit,
+        offset,
       });
       // An answer to an earlier filter may come after this one.
       if (request !== findingsRequest) return;
-      findings = page.items || [];
+      const items = page.items || [];
+      if (offset) {
+        const shown = new Set(findings.map((f) => f.rel_path));
+        findings = [...findings, ...items.filter((f) => !shown.has(f.rel_path))];
+      } else {
+        findings = items;
+      }
       findingsTotal = page.total || 0;
+    } catch (err) {
+      if (request === findingsRequest) showToast(String(err));
     } finally {
       if (request === findingsRequest) findingsLoading = false;
     }
@@ -247,7 +307,7 @@
     const run = activeRun;
     try {
       // The most the backend gives at once, with the errors first.
-      const page = await getFindings(run.id, { status: 'issues', limit: 2000 });
+      const page = await getFindings(run.id, { status: 'issues', limit: MAX_PAGE });
       if (snapshot.running || activeRun?.id !== run.id) return;
       summary = {
         run,
@@ -288,8 +348,32 @@
     );
   }
 
+  // The last run that ended. A quick one ends before the page hears that it started.
+  let endedRunId = '';
+
+  // Many damaged files in a row send many lines at once, so they are added together.
+  // The lines that come from the database have ids above zero.
+  let lastLogId = 0;
+  let newLogs = [];
+  let logTimer = null;
+  function addLog(line) {
+    newLogs.push({ ...line, id: --lastLogId });
+    logTimer ??= setTimeout(() => {
+      logs = [...logs, ...newLogs].slice(-400);
+      dropNewLogs();
+    }, 150);
+  }
+
+  function dropNewLogs() {
+    clearTimeout(logTimer);
+    logTimer = null;
+    newLogs = [];
+  }
+
   async function handleStartAudit(resumeRunId = null) {
     try {
+      // A run that is resumed ends again.
+      endedRunId = '';
       const args = resumeRunId
         ? { resume_run_id: resumeRunId, concurrency: settings.concurrency }
         : {
@@ -300,6 +384,9 @@
             target_root: settings.target_root,
           };
       const run = await startRun(args);
+      railOpen = false;
+      rightTab = 'log';
+      if (run.id === endedRunId) return;
       activeRun = run;
       stopping = false;
       progressAt = Date.now();
@@ -309,8 +396,6 @@
       findings = [];
       findingsTotal = 0;
       folderProgress = [];
-      railOpen = false;
-      rightTab = 'log';
       recentRuns = await listRuns();
     } catch (err) {
       showToast(String(err));
@@ -518,7 +603,7 @@
                 ? 'Choose at least one folder first'
                 : folderScope,
             keys: 'Ctrl+Enter',
-            disabled: !inventory || noFolders,
+            disabled: !canStart,
             run: () => handleStartAudit(null),
           },
       ...(canResume
@@ -545,6 +630,7 @@
         id: 'refresh',
         group: 'Audit',
         label: 'Read the backup folder again',
+        keys: 'F5',
         disabled: running || !settings.target_root,
         run: () => handleRefreshInventory(settings.target_root),
       },
@@ -619,6 +705,7 @@
   }
 
   function startResize(which, e) {
+    if (e.button !== 0) return;
     e.preventDefault();
     resizing = which;
     const startX = e.clientX;
@@ -626,16 +713,11 @@
 
     function onMove(ev) {
       const dx = ev.clientX - startX;
-      if (which === 'left') {
-        setupW = Math.max(264, Math.min(460, startVal + dx));
-      } else {
-        sideW = Math.max(300, Math.min(540, startVal - dx));
-      }
+      setPaneWidth(which, which === 'left' ? startVal + dx : startVal - dx);
     }
     function onUp() {
       resizing = '';
-      localStorage.setItem('aa-setup-w', String(setupW));
-      localStorage.setItem('aa-side-w', String(sideW));
+      savePaneWidths();
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
     }
@@ -644,6 +726,15 @@
   }
 
   function handleKeydown(e) {
+    // The web view would load the page again.
+    if (e.key === 'F5') {
+      e.preventDefault();
+      const free = !menu && !document.querySelector('dialog[open]');
+      if (free && !snapshot.running && !inventoryLoading && settings.target_root) {
+        handleRefreshInventory(settings.target_root);
+      }
+      return;
+    }
     // The shortcuts are for the window, not for a dialog over it.
     if (menu || document.querySelector('dialog[open]')) return;
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
@@ -670,7 +761,7 @@
     } else if ((e.ctrlKey || e.metaKey) && e.key === '4' && !snapshot.running) {
       e.preventDefault();
       selectedTier = 'tier3';
-    } else if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !snapshot.running && inventory && !noFolders) {
+    } else if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !snapshot.running && canStart) {
       e.preventDefault();
       handleStartAudit(null);
     }
@@ -678,6 +769,7 @@
 
   let allFolders = $derived(selectedFolders.length === (inventory?.folders?.length ?? 0));
   let noFolders = $derived(!allFolders && selectedFolders.length === 0);
+  let canStart = $derived(Boolean(inventory) && !inventoryLoading && !noFolders);
   let folderScope = $derived(
     allFolders
       ? 'All folders'
@@ -705,10 +797,11 @@
           scheduleFindingsRefresh();
         }
       } else if (msg.type === 'log') {
-        logs = [...logs.slice(-399), { id: Date.now() + Math.random(), ...msg }];
+        addLog(msg);
       } else if (msg.type === 'finding') {
         scheduleFindingsRefresh();
       } else if (msg.type === 'run_finished') {
+        endedRunId = msg.run_id;
         stopping = false;
         if (closing === 'stop') return closeWindow();
         closing = '';
@@ -738,7 +831,7 @@
         if (snapshot.running) return;
         await handleSaveSettings({ ...settings, target_root: folderPath });
         await handleRefreshInventory(folderPath);
-        showToast(`Backup root set (read-only): ${folderPath}`);
+        if (inventory) showToast(`Backup folder set: ${folderPath}`);
       }
     ).then((fn) => (unlistenDrop = fn));
 
@@ -863,8 +956,11 @@
       <button
         type="button"
         class={['pane-splitter', 'split-left', resizing === 'left' && 'dragging']}
-        aria-label="Resize options pane"
+        aria-label="Resize the options (Left and Right arrows resize, Home resets)"
+        title="Drag to resize · Double-click to reset"
         onpointerdown={(e) => startResize('left', e)}
+        ondblclick={() => resetPaneWidth('left')}
+        onkeydown={(e) => handleSplitterKey('left', e)}
       >
         <span class="splitter-line"></span>
       </button>
@@ -873,6 +969,13 @@
     <CenterPane
       {inventory}
       {inventoryLoading}
+      {inventoryFailed}
+      targetRoot={settings.target_root}
+      {tools}
+      {canStart}
+      onPickFolder={handlePickFolder}
+      onRefreshInventory={() => handleRefreshInventory(settings.target_root)}
+      onLoadMore={loadMoreFindings}
       {activeRun}
       {snapshot}
       {stopping}
@@ -883,7 +986,6 @@
       {selectedTier}
       {selectedFolders}
       {folderScope}
-      {noFolders}
       {selectedFinding}
       {statusFilter}
       {folderFilter}
@@ -919,8 +1021,11 @@
     <button
       type="button"
       class={['pane-splitter', 'split-right', resizing === 'right' && 'dragging']}
-      aria-label="Resize side pane"
+      aria-label="Resize the side pane (Left and Right arrows resize, Home resets)"
+      title="Drag to resize · Double-click to reset"
       onpointerdown={(e) => startResize('right', e)}
+      ondblclick={() => resetPaneWidth('right')}
+      onkeydown={(e) => handleSplitterKey('right', e)}
     >
       <span class="splitter-line"></span>
     </button>

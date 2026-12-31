@@ -25,7 +25,7 @@ Because you don't truly know your backup is healthy until you check it—without
 
 ## Keyboard
 
-`Ctrl+K` lists every command. `Ctrl+Enter` starts an audit and `Ctrl+.` stops it, `Ctrl+B` shows the options, `Ctrl+F` searches the files. In the results, the arrow keys go from file to file and `Enter` opens the viewer. Files, folders, log lines and past audits have a right-click menu.
+`Ctrl+K` lists every command. `Ctrl+Enter` starts an audit and `Ctrl+.` stops it, `Ctrl+B` shows the options, `Ctrl+F` searches the files, `F5` reads the backup folder again. In the results, the arrow keys go from file to file and `Enter` opens the viewer. On the line between two panes, the left and right arrow keys move it and `Home` puts it back. Files, folders, log lines and past audits have a right-click menu.
 
 ## Results
 

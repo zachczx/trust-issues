@@ -4,7 +4,9 @@ mod runner;
 #[cfg(test)]
 mod test_files;
 
-use crate::db::{AppSettings, Database, FindingsPage, FindingsQuery, FolderProgress, RunLogEntry, RunRecord};
+use crate::db::{
+    AppSettings, Database, FindingsPage, FindingsQuery, FolderProgress, RunLogEntry, RunRecord, WindowPlace,
+};
 use crate::media::{
     AuditTier, ToolAvailability, classify_ext, detect_magic, hex_prefix, hex_suffix, read_slice,
     run_tool_output, usual_ext,
@@ -354,8 +356,47 @@ fn resolve_db_path() -> PathBuf {
 
 /// Closes the window without asking, once the page has.
 #[tauri::command]
-fn close_window(window: tauri::WebviewWindow) -> Result<(), String> {
+fn close_window(window: tauri::Window) -> Result<(), String> {
+    save_window_place(&window);
     window.destroy().map_err(|e| e.to_string())
+}
+
+fn save_window_place(window: &tauri::Window) {
+    if window.is_minimized().unwrap_or(true) {
+        return;
+    }
+    let db = &window.state::<AppState>().runner.db;
+    let maximized = window.is_maximized().unwrap_or(false);
+    let place = if maximized {
+        // The size to go back to from maximized is the one from before.
+        db.get_window_place().map(|place| WindowPlace { maximized, ..place })
+    } else {
+        None
+    };
+    let place = place.or_else(|| {
+        let (at, size) = (window.outer_position().ok()?, window.inner_size().ok()?);
+        Some(WindowPlace { x: at.x, y: at.y, width: size.width, height: size.height, maximized })
+    });
+    if let Some(place) = place {
+        let _ = db.save_window_place(&place);
+    }
+}
+
+fn restore_window_place(window: &tauri::WebviewWindow, place: WindowPlace) {
+    let screens: Vec<_> = window
+        .available_monitors()
+        .unwrap_or_default()
+        .iter()
+        .map(|m| (m.position().x, m.position().y, m.size().width, m.size().height))
+        .collect();
+    if place.is_reachable(&screens) {
+        // The position first, since a screen with another scale changes the size.
+        let _ = window.set_position(tauri::PhysicalPosition::new(place.x, place.y));
+        let _ = window.set_size(tauri::PhysicalSize::new(place.width, place.height));
+    }
+    if place.maximized {
+        let _ = window.maximize();
+    }
 }
 
 fn apply_window_theme(app: &AppHandle, theme_pref: &str) {
@@ -537,6 +578,11 @@ pub fn run() {
                         mica_ok = true;
                     }
                 }
+                // It starts hidden, so it does not open in one place and jump to another.
+                if let Some(place) = db.get_window_place() {
+                    restore_window_place(&win, place);
+                }
+                let _ = win.show();
             }
 
             app.manage(AppState {
@@ -562,11 +608,13 @@ pub fn run() {
         ])
         // The page asks before an audit is cut off.
         .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event
-                && window.state::<AppState>().runner.get_snapshot().running
-            {
-                api.prevent_close();
-                let _ = window.emit("close-asked", ());
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if window.state::<AppState>().runner.get_snapshot().running {
+                    api.prevent_close();
+                    let _ = window.emit("close-asked", ());
+                } else {
+                    save_window_place(window);
+                }
             }
         })
         .run(tauri::generate_context!())

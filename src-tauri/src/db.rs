@@ -26,6 +26,30 @@ impl Default for AppSettings {
     }
 }
 
+/// Where the window was when it was last closed, in screen pixels. It has its own
+/// settings row, since the page saves the whole of `AppSettings`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct WindowPlace {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub maximized: bool,
+}
+
+impl WindowPlace {
+    /// Whether its title bar can still be reached on one of the screens, each given
+    /// as x, y, width and height.
+    pub fn is_reachable(&self, screens: &[(i32, i32, u32, u32)]) -> bool {
+        let y = self.y + 16;
+        [self.x + 120, self.x + self.width as i32 - 160].iter().any(|&x| {
+            screens.iter().any(|&(sx, sy, w, h)| {
+                x >= sx && x < sx + w as i32 && y >= sy && y < sy + h as i32
+            })
+        })
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RunRecord {
     pub id: String,
@@ -248,6 +272,25 @@ impl Database {
             "INSERT INTO settings(key, value) VALUES ('app_settings', ?1)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             params![json],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_window_place(&self) -> Option<WindowPlace> {
+        let conn = self.conn.lock().unwrap();
+        let json: String = conn
+            .query_row("SELECT value FROM settings WHERE key = 'window'", [], |row| row.get(0))
+            .optional()
+            .ok()??;
+        serde_json::from_str(&json).ok()
+    }
+
+    pub fn save_window_place(&self, place: &WindowPlace) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO settings(key, value) VALUES ('window', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![serde_json::to_string(place)?],
         )?;
         Ok(())
     }
@@ -687,5 +730,22 @@ mod tests {
 
         let run = db.get_run("old").unwrap().unwrap();
         assert_eq!((run.total_files, run.unverified_count), (3, 0));
+    }
+}
+
+#[cfg(test)]
+mod window_tests {
+    use super::*;
+
+    #[test]
+    fn a_window_on_a_screen_that_is_gone_is_not_put_back() {
+        let place = WindowPlace { x: -1800, y: 40, width: 1360, height: 840, maximized: false };
+        let main = (0, 0, 1920, 1080);
+        assert!(place.is_reachable(&[main, (-1920, 0, 1920, 1080)]));
+        assert!(!place.is_reachable(&[main]));
+        // Half off the left edge, its right end can still be dragged.
+        assert!(WindowPlace { x: -600, ..place }.is_reachable(&[main]));
+        // Its title bar is above the screen.
+        assert!(!WindowPlace { x: 100, y: -200, ..place }.is_reachable(&[main]));
     }
 }

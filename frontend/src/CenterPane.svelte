@@ -6,6 +6,13 @@
   let {
     inventory,
     inventoryLoading,
+    inventoryFailed,
+    targetRoot,
+    tools,
+    canStart,
+    onPickFolder,
+    onRefreshInventory,
+    onLoadMore,
     activeRun,
     snapshot,
     stopping,
@@ -16,7 +23,6 @@
     selectedTier,
     selectedFolders,
     folderScope,
-    noFolders,
     selectedFinding,
     statusFilter,
     folderFilter,
@@ -127,6 +133,8 @@
     }
     if (result) return result.text;
     if (inventoryLoading) return 'Reading archive…';
+    if (needsFolder) return 'Choose a backup folder';
+    if (inventoryFailed) return 'Backup folder not found';
     if (inventory) return `${formatNumber(inventory.total_files)} files ready`;
     return 'Ready to audit';
   });
@@ -176,6 +184,53 @@
     return [path.slice(0, Math.max(0, at - 1)), path.slice(at)];
   }
 
+  // What has to be seen to before an audit, if anything.
+  let needsFolder = $derived(!targetRoot && !running);
+
+  // Files the chosen depth can only half check, because a tool is not installed. The
+  // app itself reads these picture formats, and it opens the others with ImageMagick.
+  const OWN_FORMATS = new Set(
+    '.jpg .jpeg .jpe .jfif .jif .mpo .insp .png .apng .gif .tif .tiff .webp .bmp .dib .tga .ico .pnm .ppm .pgm .pbm .pam'.split(' ')
+  );
+  let toolsDismissed = $state(false);
+  let toolGap = $derived.by(() => {
+    if (running || !inventory || !tools || selectedTier === 'tier1') return null;
+    let videos = 0;
+    let photos = 0;
+    for (const { ext, media_kind, count } of inventory.extensions) {
+      if (media_kind === 'video' && !(tools.ffmpeg && tools.ffprobe)) videos += count;
+      const viaFfmpeg = tools.ffmpeg && /^\.(hei|hif|avif)/.test(ext);
+      if (media_kind === 'photo' && !tools.magick && !viaFfmpeg && !OWN_FORMATS.has(ext)) photos += count;
+    }
+    if (!videos && !photos) return null;
+    const amount = (count, one) => `${formatNumber(count)} ${one}${count === 1 ? '' : 's'}`;
+    return {
+      names: [videos && 'FFmpeg', photos && 'ImageMagick'].filter(Boolean).join(' and '),
+      files: [videos && amount(videos, 'video'), photos && amount(photos, 'photo')]
+        .filter(Boolean)
+        .join(' and '),
+    };
+  });
+
+  let tableWrap = $state(null);
+  // Another filter starts at the top of its list.
+  $effect(() => {
+    void [statusFilter, folderFilter, codeFilter, searchQuery, activeRun?.id];
+    if (tableWrap) tableWrap.scrollTop = 0;
+  });
+
+  // Asks for more files when the end of the list is nearly in view. It is made again
+  // for each longer list, so a short pane fills up.
+  function nearEnd(element) {
+    void findings.length;
+    const observer = new IntersectionObserver(
+      ([entry]) => entry.isIntersecting && onLoadMore(),
+      { root: tableWrap, rootMargin: '600px' }
+    );
+    observer.observe(element);
+    return () => observer.disconnect();
+  }
+
   let subtitleText = $derived.by(() => {
     if (running) {
       return `${tierLabel(snapshot?.tier || selectedTier)} · ${folderScope}`;
@@ -191,7 +246,7 @@
     if (inventory) {
       return `${formatBytes(inventory.total_bytes)} across ${inventory.folders.length} folders · ${folderScope}`;
     }
-    return 'Choose a backup folder in Audit options.';
+    return needsFolder ? 'Nothing in it is ever changed.' : targetRoot;
   });
 </script>
 
@@ -231,6 +286,7 @@
       {/if}
     </div>
 
+    {#if !needsFolder || activeRun}
     <div class="headline-action">
       <div class="action-buttons">
         {#if running}
@@ -248,7 +304,7 @@
           <button
             class="button primary"
             type="button"
-            disabled={inventoryLoading || !inventory || noFolders}
+            disabled={!canStart}
             onclick={onStartAudit}
           >
             <Icon name="play" size={18} />
@@ -275,7 +331,34 @@
         </span>
       {/if}
     </div>
+    {/if}
   </div>
+
+  {#if inventoryFailed && !inventoryLoading && !running}
+    <div class="blocker" role="status">
+      <h2>The backup folder can’t be opened</h2>
+      <p>
+        <span class="blocker-path">{targetRoot}</span> is not there. If it is on a drive that is
+        not connected, connect it and try again.
+      </p>
+      <div class="blocker-actions">
+        <button class="button secondary" type="button" onclick={onRefreshInventory}>Try again</button>
+        <button class="link-button" type="button" onclick={onPickFolder}>Choose another folder…</button>
+      </div>
+    </div>
+  {:else if toolGap && !toolsDismissed}
+    <div class="blocker" role="status">
+      <h2>{toolGap.files} can’t be fully checked</h2>
+      <p>
+        {toolGap.names} {toolGap.names.includes(' and ') ? 'are' : 'is'} not installed, so this
+        depth lists them as Not fully checked. Install {toolGap.names.includes(' and ') ? 'them' : 'it'},
+        then reopen the app.
+      </p>
+      <div class="blocker-actions">
+        <button class="link-button" type="button" onclick={() => (toolsDismissed = true)}>Dismiss</button>
+      </div>
+    </div>
+  {/if}
 
   {#if folderCards.length > 0}
     <section class="folders-section" aria-label="Archive folders">
@@ -285,7 +368,7 @@
           <button class="button secondary compact clear-btn" type="button" onclick={() => onChangeFolderFilter('all')}>
             Showing {folderFilter} ×
           </button>
-        {:else}
+        {:else if activeRun}
           <span class="section-hint">Click a folder to filter findings</span>
         {/if}
       </div>
@@ -335,6 +418,7 @@
   {/if}
 
   <section class="findings-section" aria-label="Audit findings">
+    {#if activeRun || running}
     <div class="filter-bar">
       <div class="filter-pills" role="tablist" aria-label="Filter findings by status">
         {#each [
@@ -372,16 +456,32 @@
         />
       </div>
     </div>
+    {/if}
 
-    <div class="table-wrap">
-      {#if !activeRun && !running}
+    <div class="table-wrap" bind:this={tableWrap}>
+      {#if needsFolder && !activeRun}
         <div class="empty-state">
-          <p class="empty-title">No audit run yet</p>
+          <p class="empty-title">Where is your backup?</p>
           <p class="empty-sub">
-            Start with <strong>Tier 1 · Structure</strong> to sweep file headers, trailers,
-            ISO BMFF <code>moov</code> atoms, and null-filled files quickly — then step up
-            to <strong>Tier 2</strong> for full photo pixel decodes and video probes.
+            Choose the folder with your photos and videos, or drop it anywhere on this window.
+            Files are only read.
           </p>
+          <button class="button primary empty-action" type="button" onclick={onPickFolder}>
+            <Icon name="folder" size={18} />
+            Choose folder…
+          </button>
+        </div>
+      {:else if !activeRun && !running}
+        <div class="empty-state">
+          <p class="empty-title">No audit yet</p>
+          <dl class="depths">
+            <dt>Structure</dt>
+            <dd>Finds empty, cut-off and mislabelled files. The quickest.</dd>
+            <dt>Photos + Probes</dt>
+            <dd>Also opens every photo in full, and the start and end of every video.</dd>
+            <dt>Deep Video</dt>
+            <dd>Also plays every video to its end. This can take hours.</dd>
+          </dl>
         </div>
       {:else if findingsLoading && findings.length === 0}
         <div class="empty-state">
@@ -443,8 +543,15 @@
           </tbody>
         </table>
         {#if findingsTotal > findings.length}
-          <div class="table-footer tabular">
-            Showing {formatNumber(findings.length)} of {formatNumber(findingsTotal)} matching files. Narrow by folder or search, or export CSV.
+          <div class="table-footer tabular" {@attach nearEnd}>
+            <span>Showing {formatNumber(findings.length)} of {formatNumber(findingsTotal)}</span>
+            {#if running && findings.length >= 2000}
+              <span>The rest can be shown once the audit ends.</span>
+            {:else}
+              <button class="link-button" type="button" disabled={findingsLoading} onclick={onLoadMore}>
+                {findingsLoading ? 'Loading…' : 'Show more'}
+              </button>
+            {/if}
           </div>
         {/if}
       {/if}
@@ -992,7 +1099,82 @@
     }
   }
 
+  .blocker {
+    flex: none;
+    padding: var(--space-3) var(--space-4) var(--space-4);
+    border: 1px solid transparent;
+    border-radius: var(--radius-card);
+    background: var(--color-warn-surface);
+    color: var(--color-warn-ink);
+    overflow-wrap: anywhere;
+    user-select: text;
+  }
+
+  .blocker h2 {
+    margin: 0;
+    font-size: var(--text-card);
+    font-weight: 500;
+  }
+
+  .blocker p {
+    margin: 2px 0 0;
+    max-width: 68ch;
+  }
+
+  .blocker-path {
+    font-weight: 500;
+  }
+
+  .blocker-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2) var(--space-4);
+    margin-top: var(--space-3);
+  }
+
+  .link-button {
+    padding: 2px 0;
+    border: 0;
+    background: none;
+    color: var(--color-action);
+    font-weight: 500;
+  }
+
+  .link-button:hover {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+
+  .blocker .link-button {
+    color: inherit;
+  }
+
+  .empty-action {
+    margin-top: var(--space-3);
+  }
+
+  .depths {
+    display: grid;
+    grid-template-columns: auto minmax(0, 44ch);
+    gap: var(--space-2) var(--space-4);
+    margin: var(--space-2) 0 0;
+    text-align: left;
+  }
+
+  .depths dt {
+    font-weight: 500;
+  }
+
+  .depths dd {
+    margin: 0;
+    color: var(--color-subtle);
+  }
+
   .table-footer {
+    display: flex;
+    justify-content: space-between;
+    gap: var(--space-4);
     padding: 8px 12px;
     font-size: var(--text-caption);
     color: var(--color-subtle);
