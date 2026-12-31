@@ -35,12 +35,12 @@ export function getFindings(runId, query) {
   return invoke('get_findings', { runId, query });
 }
 
-export function inspectFile(relPath) {
-  return invoke('inspect_file', { relPath });
+export function inspectFile(runId, relPath) {
+  return invoke('inspect_file', { runId, relPath });
 }
 
-export function revealInExplorer(relPath) {
-  return invoke('reveal_in_explorer', { relPath });
+export function revealInExplorer(runId, relPath) {
+  return invoke('reveal_in_explorer', { runId, relPath });
 }
 
 export async function pickFolder(defaultPath) {
@@ -63,12 +63,23 @@ export async function exportCsv(runId, onlyIssues) {
   return invoke('export_csv_to_path', { runId, onlyIssues, destPath });
 }
 
-export function previewUrl(relPath) {
-  return `http://preview.localhost/file?path=${encodeURIComponent(relPath)}`;
+// A finding is opened in the folder its run read, which may not be the one chosen now.
+export function previewUrl(finding) {
+  const run = encodeURIComponent(finding.run_id);
+  return `http://preview.localhost/file?run=${run}&path=${encodeURIComponent(finding.rel_path)}`;
 }
 
 export function onAuditEvent(handler) {
   return listen('audit-event', (event) => handler(event.payload));
+}
+
+// Windows asked to close the window while an audit runs.
+export function onCloseAsked(handler) {
+  return listen('close-asked', handler);
+}
+
+export function closeWindow() {
+  return invoke('close_window');
 }
 
 export function onFolderDrop(onHover, onDrop) {

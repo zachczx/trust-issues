@@ -84,6 +84,16 @@ kbd {
   line-height: 18px;
 }
 
+/* For a screen reader only. */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 .tabular {
   font-variant-numeric: tabular-nums;
 }
@@ -163,6 +173,10 @@ kbd {
 
 .button.stop:hover:not(:disabled) {
   background: color-mix(in srgb, var(--color-error-ink) 8%, var(--color-error-surface));
+}
+
+.button.stop:disabled {
+  opacity: 0.6;
 }
 
 .button.stop.large {
@@ -258,6 +272,11 @@ input:disabled {
   color: var(--color-error-ink);
 }
 
+.pill-unverified {
+  background: var(--color-warn-surface);
+  color: var(--color-warn-ink);
+}
+
 .pill-neutral {
   background: var(--color-inset);
   color: var(--color-muted);
@@ -293,6 +312,70 @@ input:disabled {
 @keyframes badge-tick {
   from {
     scale: 0;
+  }
+}
+
+/* Overlays move a short way into place. */
+@keyframes enter-up {
+  from {
+    opacity: 0;
+    translate: 0 8px;
+  }
+}
+
+@keyframes enter-down {
+  from {
+    opacity: 0;
+    translate: 0 -6px;
+  }
+}
+
+@keyframes enter-left {
+  from {
+    opacity: 0;
+    translate: -8px 0;
+  }
+}
+
+@keyframes enter-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+dialog::backdrop {
+  animation: enter-fade 130ms ease-out;
+}
+
+/* Contrast themes drop the fills that set these apart. */
+@media (forced-colors: active) {
+  .button,
+  .icon-button,
+  .chip,
+  .rail-toggle,
+  .palette-trigger,
+  .pill,
+  .context-menu,
+  .run-sheet,
+  .modal {
+    border: 1px solid ButtonText;
+  }
+
+  .button.primary:not(:disabled),
+  .palette-item.active,
+  .seg-pill.chosen,
+  .mode-switch button.selected,
+  .chip[aria-pressed='true'],
+  .findings-table tr.selected {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+  }
+
+  .progress-fill,
+  .bar span span {
+    forced-color-adjust: none;
+    background: Highlight;
   }
 }
 

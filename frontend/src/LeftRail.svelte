@@ -233,6 +233,10 @@
     font-weight: 500;
   }
 
+  .setup > * {
+    animation: enter-left 150ms cubic-bezier(0, 0, 0, 1);
+  }
+
   .setup-scroll {
     flex: 1;
     min-height: 0;

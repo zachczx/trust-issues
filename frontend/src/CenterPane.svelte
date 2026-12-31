@@ -1,22 +1,36 @@
 <script>
   import Icon from './Icon.svelte';
-  import { codeLabel, formatBytes, formatNumber, tierLabel } from './format.js';
+  import { codeLabel, formatBytes, formatNumber, statusLabel, tierLabel } from './format.js';
+  import { verdict } from './summary.js';
 
   let {
     inventory,
     inventoryLoading,
+    inventoryFailed,
+    targetRoot,
+    tools,
+    canStart,
+    onPickFolder,
+    onRefreshInventory,
+    onLoadMore,
     activeRun,
     snapshot,
+    stopping,
     folderProgress,
     findings,
     findingsTotal,
     findingsLoading,
     selectedTier,
     selectedFolders,
+    folderScope,
     selectedFinding,
     statusFilter,
     folderFilter,
     searchQuery,
+    codeFilter,
+    onClearCode,
+    onFindingMenu,
+    onFolderMenu,
     onStartAudit,
     onResumeAudit,
     onStopAudit,
@@ -48,7 +62,12 @@
   let okCount = $derived(
     activeIsThisRun ? (snapshot?.ok_count ?? 0) : (activeRun?.ok_count ?? 0)
   );
-  let issueCount = $derived(errorCount + warnCount);
+  let unverifiedCount = $derived(
+    activeIsThisRun ? (snapshot?.unverified_count ?? 0) : (activeRun?.unverified_count ?? 0)
+  );
+  let issueCount = $derived(errorCount + warnCount + unverifiedCount);
+  // A run that did not get to its end says so, whatever it found before that.
+  let paused = $derived(!running && activeRun && activeRun.status !== 'completed');
 
   let canResume = $derived(
     !running &&
@@ -71,7 +90,8 @@
           ok: p?.ok_count ?? 0,
           warn: p?.warn_count ?? 0,
           error: p?.error_count ?? 0,
-          included: selectedFolders.length === 0 || selectedFolders.includes(f.name),
+          unverified: p?.unverified_count ?? 0,
+          included: selectedFolders.includes(f.name),
           pct: f.total_files > 0 ? Math.min(100, ((p?.checked ?? 0) / f.total_files) * 100) : 0,
         };
       });
@@ -84,55 +104,149 @@
       ok: p.ok_count,
       warn: p.warn_count,
       error: p.error_count,
+      unverified: p.unverified_count,
       included: true,
       pct: 100,
     }));
   });
 
+  // The folders with something to look at come first, but not during a run, when
+  // they would move about.
+  let sortedCards = $derived.by(() => {
+    if (running) return folderCards;
+    const weight = (card) => (card.error ? 3 : card.unverified ? 2 : card.warn ? 1 : 0);
+    return [...folderCards].sort((a, b) => weight(b) - weight(a));
+  });
+
+  let result = $derived(!running && activeRun ? verdict(activeRun) : null);
+
   let tileState = $derived.by(() => {
-    if (!activeRun && !running) return 'idle';
+    if (result) return result.tone;
+    if (!running) return 'idle';
     if (errorCount > 0) return 'error';
-    if (warnCount > 0) return 'warn';
-    if (!running && checkedCount > 0) return 'settled';
-    return 'running';
+    return unverifiedCount > 0 || warnCount > 0 ? 'warn' : 'running';
   });
 
   let headlineText = $derived.by(() => {
     if (running) {
       return `Auditing ${formatNumber(checkedCount)} of ${formatNumber(totalCount)}`;
     }
-    if (!activeRun) {
-      if (inventoryLoading) return 'Reading archive…';
-      if (inventory) return `${formatNumber(inventory.total_files)} files ready`;
-      return 'Ready to audit';
-    }
-    if (errorCount > 0) {
-      return `${formatNumber(errorCount)} ${errorCount === 1 ? 'file' : 'files'} need attention`;
-    }
-    if (warnCount > 0) {
-      return `No errors · ${formatNumber(warnCount)} ${warnCount === 1 ? 'warning' : 'warnings'}`;
-    }
-    if (activeRun.status === 'stopped') {
-      return `Paused at ${formatNumber(checkedCount)} of ${formatNumber(totalCount)}`;
-    }
-    return 'All audited files healthy';
+    if (result) return result.text;
+    if (inventoryLoading) return 'Reading archive…';
+    if (needsFolder) return 'Choose a backup folder';
+    if (inventoryFailed) return 'Backup folder not found';
+    if (inventory) return `${formatNumber(inventory.total_files)} files ready`;
+    return 'Ready to audit';
   });
 
+  // One row takes the Tab key: the selected one, or else the first.
+  let tabRow = $derived(
+    Math.max(0, findings.findIndex((item) => item.rel_path === selectedFinding?.rel_path))
+  );
+
+  // Arrow keys go from file to file, Enter or Space opens the viewer.
+  function handleRowKey(event, index) {
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      onOpenPreview(findings[index]);
+      return;
+    }
+    const last = findings.length - 1;
+    const next = {
+      ArrowDown: Math.min(last, index + 1),
+      ArrowUp: Math.max(0, index - 1),
+      PageDown: Math.min(last, index + 10),
+      PageUp: Math.max(0, index - 10),
+      Home: 0,
+      End: last,
+    }[event.key];
+    if (next === undefined) return;
+    event.preventDefault();
+    const row = event.currentTarget.parentElement.children[next];
+    row.focus({ preventScroll: true });
+    row.scrollIntoView({ block: 'nearest' });
+    onSelectFinding(findings[next]);
+  }
+
+  // The kinds of problem, each a link to its files. The headline has the first already.
+  let kinds = $derived(
+    [
+      ['error', errorCount, errorCount === 1 ? 'error' : 'errors'],
+      ['unverified', unverifiedCount, 'not fully checked'],
+      ['warn', warnCount, warnCount === 1 ? 'warning' : 'warnings'],
+    ].filter(([, count]) => count > 0)
+  );
+
+  // A path as its folder and its name, since the name is what has to stay readable.
+  function splitPath(path) {
+    const at = path.lastIndexOf('\\') + 1;
+    return [path.slice(0, Math.max(0, at - 1)), path.slice(at)];
+  }
+
+  // What has to be seen to before an audit, if anything.
+  let needsFolder = $derived(!targetRoot && !running);
+
+  // Files the chosen depth can only half check, because a tool is not installed. The
+  // app itself reads these picture formats, and it opens the others with ImageMagick.
+  const OWN_FORMATS = new Set(
+    '.jpg .jpeg .jpe .jfif .jif .mpo .insp .png .apng .gif .tif .tiff .webp .bmp .dib .tga .ico .pnm .ppm .pgm .pbm .pam'.split(' ')
+  );
+  let toolsDismissed = $state(false);
+  let toolGap = $derived.by(() => {
+    if (running || !inventory || !tools || selectedTier === 'tier1') return null;
+    let videos = 0;
+    let photos = 0;
+    for (const { ext, media_kind, count } of inventory.extensions) {
+      if (media_kind === 'video' && !(tools.ffmpeg && tools.ffprobe)) videos += count;
+      const viaFfmpeg = tools.ffmpeg && /^\.(hei|hif|avif)/.test(ext);
+      if (media_kind === 'photo' && !tools.magick && !viaFfmpeg && !OWN_FORMATS.has(ext)) photos += count;
+    }
+    if (!videos && !photos) return null;
+    const amount = (count, one) => `${formatNumber(count)} ${one}${count === 1 ? '' : 's'}`;
+    return {
+      names: [videos && 'FFmpeg', photos && 'ImageMagick'].filter(Boolean).join(' and '),
+      files: [videos && amount(videos, 'video'), photos && amount(photos, 'photo')]
+        .filter(Boolean)
+        .join(' and '),
+    };
+  });
+
+  let tableWrap = $state(null);
+  // Another filter starts at the top of its list.
+  $effect(() => {
+    void [statusFilter, folderFilter, codeFilter, searchQuery, activeRun?.id];
+    if (tableWrap) tableWrap.scrollTop = 0;
+  });
+
+  // Asks for more files when the end of the list is nearly in view. It is made again
+  // for each longer list, so a short pane fills up.
+  function nearEnd(element) {
+    void findings.length;
+    const observer = new IntersectionObserver(
+      ([entry]) => entry.isIntersecting && onLoadMore(),
+      { root: tableWrap, rootMargin: '600px' }
+    );
+    observer.observe(element);
+    return () => observer.disconnect();
+  }
+
   let subtitleText = $derived.by(() => {
-    const scope =
-      selectedFolders.length === 0 || selectedFolders.length === (inventory?.folders?.length ?? 0)
-        ? 'All folders'
-        : `${selectedFolders.length} selected ${selectedFolders.length === 1 ? 'folder' : 'folders'}`;
     if (running) {
-      return `${tierLabel(snapshot?.tier || selectedTier)} · ${scope}`;
+      return `${tierLabel(snapshot?.tier || selectedTier)} · ${folderScope}`;
     }
     if (activeRun) {
-      return `${tierLabel(activeRun.tier)} · ${formatNumber(okCount)} healthy · ${formatBytes(activeRun.bytes_scanned)}`;
+      if (activeRun.notes) return activeRun.notes;
+      const stopped =
+        paused && errorCount > 0
+          ? `Paused at ${formatNumber(checkedCount)} of ${formatNumber(totalCount)} · `
+          : '';
+      return `${stopped}${tierLabel(activeRun.tier)} · ${formatNumber(okCount)} healthy · ${formatBytes(activeRun.bytes_scanned)}`;
     }
     if (inventory) {
-      return `${formatBytes(inventory.total_bytes)} across ${inventory.folders.length} folders · ${scope}`;
+      return `${formatBytes(inventory.total_bytes)} across ${inventory.folders.length} folders · ${folderScope}`;
     }
-    return 'Choose a backup folder in Audit options.';
+    return needsFolder ? 'Nothing in it is ever changed.' : targetRoot;
   });
 </script>
 
@@ -144,7 +258,7 @@
       {:else if tileState === 'error'}
         <span class="tally-num tabular">{errorCount > 999 ? '999+' : errorCount}</span>
       {:else if tileState === 'warn'}
-        <span class="tally-num tabular">{warnCount > 999 ? '999+' : warnCount}</span>
+        <span class="tally-num tabular">{(unverifiedCount || warnCount) > 999 ? '999+' : unverifiedCount || warnCount}</span>
       {:else if tileState === 'running'}
         <span class="tally-pct tabular">
           {totalCount > 0 ? Math.min(99, Math.round((checkedCount / totalCount) * 100)) : 0}%
@@ -157,18 +271,32 @@
     <div class="headline-text">
       <h1 class="tabular">{headlineText}</h1>
       <p>{subtitleText}</p>
+      {#if kinds.length}
+        <div class="headline-links tabular">
+          {#each kinds as [status, count, label] (status)}
+            <button
+              type="button"
+              aria-pressed={statusFilter === status}
+              onclick={() => onChangeStatusFilter(status)}
+            >
+              {formatNumber(count)} {label}
+            </button>
+          {/each}
+        </div>
+      {/if}
     </div>
 
+    {#if !needsFolder || activeRun}
     <div class="headline-action">
       <div class="action-buttons">
         {#if running}
-          <button class="button stop large" type="button" onclick={onStopAudit}>
-            <Icon name="stop" size={20} />
-            Stop audit
+          <button class="button stop" type="button" disabled={stopping} onclick={onStopAudit}>
+            <Icon name="stop" size={18} />
+            {stopping ? 'Stopping…' : 'Stop audit'}
           </button>
         {:else if canResume}
           <button class="button primary" type="button" onclick={() => onResumeAudit(activeRun.id)}>
-            <Icon name="play" size={20} />
+            <Icon name="play" size={18} />
             Resume audit
           </button>
           <button class="button secondary" type="button" onclick={onStartAudit}>New run</button>
@@ -176,34 +304,61 @@
           <button
             class="button primary"
             type="button"
-            disabled={inventoryLoading || !inventory}
+            disabled={!canStart}
             onclick={onStartAudit}
           >
-            <Icon name="play" size={20} />
+            <Icon name="play" size={18} />
             Start {selectedTier === 'tier1' ? 'Tier 1' : selectedTier === 'tier2' ? 'Tier 2' : 'Tier 3'}
           </button>
         {/if}
 
         {#if activeRun && !running}
           <button
-            class="button secondary compact"
+            class="button secondary"
             type="button"
             onclick={() => onExportCsv(activeRun.id, statusFilter !== 'all')}
             title="Save CSV report off your backup drive"
           >
             <Icon name="download" size={16} />
-            CSV
+            <span class="csv-label">CSV</span>
           </button>
         {/if}
       </div>
       {#if !running && inventory}
         <span class="headline-note">
-          <span>{tierLabel(selectedTier)}</span>
+          <span class="next-tier">{tierLabel(selectedTier)}</span>
           <kbd>Ctrl+Enter</kbd>
         </span>
       {/if}
     </div>
+    {/if}
   </div>
+
+  {#if inventoryFailed && !inventoryLoading && !running}
+    <div class="blocker" role="status">
+      <h2>The backup folder can’t be opened</h2>
+      <p>
+        <span class="blocker-path">{targetRoot}</span> is not there. If it is on a drive that is
+        not connected, connect it and try again.
+      </p>
+      <div class="blocker-actions">
+        <button class="button secondary" type="button" onclick={onRefreshInventory}>Try again</button>
+        <button class="link-button" type="button" onclick={onPickFolder}>Choose another folder…</button>
+      </div>
+    </div>
+  {:else if toolGap && !toolsDismissed}
+    <div class="blocker" role="status">
+      <h2>{toolGap.files} can’t be fully checked</h2>
+      <p>
+        {toolGap.names} {toolGap.names.includes(' and ') ? 'are' : 'is'} not installed, so this
+        depth lists them as Not fully checked. Install {toolGap.names.includes(' and ') ? 'them' : 'it'},
+        then reopen the app.
+      </p>
+      <div class="blocker-actions">
+        <button class="link-button" type="button" onclick={() => (toolsDismissed = true)}>Dismiss</button>
+      </div>
+    </div>
+  {/if}
 
   {#if folderCards.length > 0}
     <section class="folders-section" aria-label="Archive folders">
@@ -213,41 +368,48 @@
           <button class="button secondary compact clear-btn" type="button" onclick={() => onChangeFolderFilter('all')}>
             Showing {folderFilter} ×
           </button>
-        {:else}
+        {:else if activeRun}
           <span class="section-hint">Click a folder to filter findings</span>
         {/if}
       </div>
 
       <div class="folder-grid">
-        {#each folderCards as card (card.name)}
+        {#each sortedCards as card (card.name)}
+          {const problems = $derived(card.error + card.unverified + card.warn)}
           <button
             type="button"
-            class={[
-              'folder-card',
-              folderFilter === card.name && 'active',
-              card.checked > 0 && card.error === 0 && card.warn === 0 && 'healthy',
-              card.error === 0 && card.warn > 0 && 'has-warn',
-              card.error > 0 && 'has-error',
-              !card.included && 'muted',
-            ]}
+            class={['folder-card', folderFilter === card.name && 'active', !card.included && 'left-out']}
+            aria-pressed={folderFilter === card.name}
+            title={card.included ? card.name : `${card.name} (not in the next audit)`}
             onclick={() => onChangeFolderFilter(folderFilter === card.name ? 'all' : card.name)}
+            oncontextmenu={(event) => onFolderMenu(event, card.name)}
           >
             <div class="fc-top">
               <span class="fc-name">{card.name}</span>
-              {#if card.error > 0}
-                <span class="fc-badge err tabular">{card.error} err</span>
-              {:else if card.warn > 0}
-                <span class="fc-badge warn tabular">{card.warn} warn</span>
+              {#if problems}
+                <span
+                  class={['fc-badge tabular', card.error ? 'err' : 'warn']}
+                  title={`${card.error} errors, ${card.unverified} not fully checked, ${card.warn} warnings`}
+                >
+                  {formatNumber(card.error || card.unverified || card.warn)}
+                </span>
               {:else if card.checked > 0 && card.checked >= card.total}
-                <span class="fc-badge ok"><Icon name="check" size={13} /></span>
+                <span class="fc-badge ok" title="Nothing found"><Icon name="check" size={13} /></span>
               {/if}
             </div>
             <div class="fc-stats tabular">
-              <span>{formatNumber(card.total)}</span>
+              <span>{formatNumber(card.total)} {card.total === 1 ? 'file' : 'files'}</span>
               <span>{formatBytes(card.bytes)}</span>
             </div>
-            <div class="fc-bar">
-              <div class="fc-bar-fill" style={`width: ${card.pct}%`}></div>
+            <div class="fc-bar" aria-hidden="true">
+              {#each [['ok', card.ok], ['warn', card.unverified + card.warn], ['error', card.error]] as [kind, count] (kind)}
+                {#if count}
+                  <span
+                    data-kind={kind}
+                    style:width={`${(count / Math.max(card.total, card.checked)) * 100}%`}
+                  ></span>
+                {/if}
+              {/each}
             </div>
           </button>
         {/each}
@@ -256,15 +418,17 @@
   {/if}
 
   <section class="findings-section" aria-label="Audit findings">
+    {#if activeRun || running}
     <div class="filter-bar">
       <div class="filter-pills" role="tablist" aria-label="Filter findings by status">
         {#each [
           ['issues', `Issues (${formatNumber(issueCount)})`],
-          ['error', `Errors (${formatNumber(errorCount)})`],
-          ['warn', `Warnings (${formatNumber(warnCount)})`],
-          ['ok', `Healthy (${formatNumber(okCount)})`],
+          ['error', `Errors (${formatNumber(errorCount)})`, errorCount],
+          ['unverified', `Not fully checked (${formatNumber(unverifiedCount)})`, unverifiedCount],
+          ['warn', `Warnings (${formatNumber(warnCount)})`, warnCount],
+          ['ok', `Healthy (${formatNumber(okCount)})`, okCount],
           ['all', 'All'],
-        ] as [key, label]}
+        ].filter(([key, , count]) => count !== 0 || statusFilter === key) as [key, label] (key)}
           <button
             type="button"
             class={['seg-pill', statusFilter === key && 'chosen']}
@@ -274,6 +438,12 @@
           </button>
         {/each}
       </div>
+
+      {#if codeFilter}
+        <button class="button secondary compact clear-btn" type="button" onclick={onClearCode}>
+          Showing {codeLabel(codeFilter)} ×
+        </button>
+      {/if}
 
       <div class="search-wrap">
         <Icon name="search" size={16} />
@@ -286,16 +456,32 @@
         />
       </div>
     </div>
+    {/if}
 
-    <div class="table-wrap">
-      {#if !activeRun && !running}
+    <div class="table-wrap" bind:this={tableWrap}>
+      {#if needsFolder && !activeRun}
         <div class="empty-state">
-          <p class="empty-title">No audit run yet</p>
+          <p class="empty-title">Where is your backup?</p>
           <p class="empty-sub">
-            Start with <strong>Tier 1 · Structure</strong> to sweep file headers, trailers,
-            ISO BMFF <code>moov</code> atoms, and null-filled files quickly — then step up
-            to <strong>Tier 2</strong> for full photo pixel decodes and video probes.
+            Choose the folder with your photos and videos, or drop it anywhere on this window.
+            Files are only read.
           </p>
+          <button class="button primary empty-action" type="button" onclick={onPickFolder}>
+            <Icon name="folder" size={18} />
+            Choose folder…
+          </button>
+        </div>
+      {:else if !activeRun && !running}
+        <div class="empty-state">
+          <p class="empty-title">No audit yet</p>
+          <dl class="depths">
+            <dt>Structure</dt>
+            <dd>Finds empty, cut-off and mislabelled files. The quickest.</dd>
+            <dt>Photos + Probes</dt>
+            <dd>Also opens every photo in full, and the start and end of every video.</dd>
+            <dt>Deep Video</dt>
+            <dd>Also plays every video to its end. This can take hours.</dd>
+          </dl>
         </div>
       {:else if findingsLoading && findings.length === 0}
         <div class="empty-state">
@@ -318,31 +504,37 @@
         <table class="findings-table">
           <thead>
             <tr>
-              <th style="width: 108px;">Status</th>
-              <th style="width: 132px;">Check</th>
+              <th class="status-col">Status</th>
+              <th class="check-col">Check</th>
               <th>File</th>
-              <th style="width: 84px; text-align: right;">Size</th>
-              <th>Detail</th>
+              <th class="size-cell">Size</th>
+              <th class="msg-cell">Detail</th>
             </tr>
           </thead>
           <tbody>
-            {#each findings as item (item.rel_path)}
+            {#each findings as item, index (item.rel_path)}
               <tr
                 class={[selectedFinding?.rel_path === item.rel_path && 'selected']}
+                tabindex={index === tabRow ? 0 : -1}
                 onclick={() => onSelectFinding(item)}
+                onkeydown={(event) => handleRowKey(event, index)}
                 ondblclick={() => onOpenPreview(item)}
+                oncontextmenu={(event) => onFindingMenu(event, item)}
               >
-                <td>
+                <td class="status-cell">
                   <span class={`pill pill-${item.status}`}>
-                    {item.status === 'ok' ? 'Healthy' : item.status === 'warn' ? 'Warning' : 'Error'}
+                    {statusLabel(item.status)}
                   </span>
                 </td>
-                <td class="code-cell">{codeLabel(item.code)}</td>
+                <td class="code-cell" title={item.message}>{codeLabel(item.code)}</td>
                 <td class="path-cell" title={item.rel_path}>
-                  <span class="file-kind">
-                    <Icon name={item.media_kind === 'video' ? 'video' : 'image'} size={15} />
-                  </span>
-                  <span class="path-text">{item.rel_path}</span>
+                  <div class="path-line">
+                    <span class="file-kind">
+                      <Icon name={item.media_kind === 'video' ? 'video' : 'image'} size={15} />
+                    </span>
+                    <span class="path-text name">{splitPath(item.rel_path)[1]}</span>
+                    <span class="path-text dir">{splitPath(item.rel_path)[0]}</span>
+                  </div>
                 </td>
                 <td class="size-cell tabular">{formatBytes(item.size_bytes)}</td>
                 <td class="msg-cell" title={item.message}>{item.message}</td>
@@ -351,8 +543,15 @@
           </tbody>
         </table>
         {#if findingsTotal > findings.length}
-          <div class="table-footer tabular">
-            Showing {formatNumber(findings.length)} of {formatNumber(findingsTotal)} matching files. Narrow by folder or search, or export CSV.
+          <div class="table-footer tabular" {@attach nearEnd}>
+            <span>Showing {formatNumber(findings.length)} of {formatNumber(findingsTotal)}</span>
+            {#if running && findings.length >= 2000}
+              <span>The rest can be shown once the audit ends.</span>
+            {:else}
+              <button class="link-button" type="button" disabled={findingsLoading} onclick={onLoadMore}>
+                {findingsLoading ? 'Loading…' : 'Show more'}
+              </button>
+            {/if}
           </div>
         {/if}
       {/if}
@@ -374,20 +573,21 @@
     box-shadow: var(--shadow-sheet);
     min-width: 0;
     min-height: 0;
-    overflow: hidden;
+    overflow: hidden auto;
+    scrollbar-color: var(--color-rule) transparent;
   }
 
   .headline {
     display: flex;
     align-items: center;
-    gap: var(--space-4);
-    flex-wrap: wrap;
+    gap: var(--space-2) var(--space-4);
     flex: none;
   }
 
   .headline-badge {
-    width: 60px;
-    height: 60px;
+    min-width: 68px;
+    height: 68px;
+    padding: 0 var(--space-2);
     flex: none;
     display: inline-flex;
     align-items: center;
@@ -442,7 +642,7 @@
 
   .headline-text {
     flex: 1;
-    min-width: 200px;
+    min-width: 0;
   }
 
   .headline-text h1 {
@@ -454,8 +654,32 @@
   }
 
   .headline-text p {
-    margin: 2px 0 0;
-    color: var(--color-subtle);
+    margin: 0;
+    color: var(--color-muted);
+  }
+
+  .headline-links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 var(--space-3);
+  }
+
+  .headline-links button {
+    min-height: 24px;
+    color: var(--color-action);
+    font-weight: 500;
+  }
+
+  .headline-links button:hover,
+  .headline-links button[aria-pressed='true'] {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+
+  .headline-action .button {
+    min-height: 40px;
+    font-size: var(--text-body);
+    line-height: 20px;
   }
 
   .headline-action {
@@ -511,10 +735,14 @@
     font-size: var(--text-caption);
   }
 
+  /* An archive can have many folders, and the files need the room. */
   .folder-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(136px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
     gap: var(--space-2);
+    max-height: 176px;
+    overflow-y: auto;
+    scrollbar-color: var(--color-rule) transparent;
   }
 
   .folder-card {
@@ -522,38 +750,29 @@
     flex-direction: column;
     gap: 6px;
     padding: 9px 11px;
+    border: 1px solid var(--color-edge);
     border-radius: var(--radius-card);
-    border: 1px solid var(--color-rule-subtle);
-    background: var(--color-inset);
+    background: var(--color-sheet);
     text-align: left;
-    transition: background-color 140ms var(--ease-move), border-color 140ms var(--ease-move);
+    transition: background-color 140ms var(--ease-move);
   }
 
   .folder-card:hover {
-    background: var(--color-inset-hover);
-  }
-
-  .folder-card.healthy {
-    background: var(--color-saved);
-    border-color: transparent;
-  }
-
-  .folder-card.has-warn {
-    background: var(--color-slot);
-    border-color: var(--color-slot-edge);
-  }
-
-  .folder-card.has-error {
-    background: var(--color-error-surface);
-    border-color: color-mix(in srgb, var(--color-error) 50%, transparent);
+    background: var(--color-inset);
   }
 
   .folder-card.active {
-    box-shadow: 0 0 0 2px var(--color-action);
+    border-color: transparent;
+    box-shadow: inset 0 0 0 2px var(--color-action);
   }
 
-  .folder-card.muted {
-    opacity: 0.5;
+  .folder-card.left-out {
+    border-style: dashed;
+    background: transparent;
+  }
+
+  .left-out .fc-name {
+    color: var(--color-subtle);
   }
 
   .fc-top {
@@ -564,21 +783,29 @@
   }
 
   .fc-name {
-    font-weight: 500;
+    overflow: hidden;
     color: var(--color-ink);
+    font-weight: 500;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .fc-badge {
     display: inline-flex;
+    flex: none;
     align-items: center;
-    padding: 1px 6px;
+    justify-content: center;
+    min-width: 20px;
+    height: 20px;
+    padding: 0 6px;
     border-radius: var(--radius-full);
-    font-size: 11px;
+    font-size: var(--text-caption);
     font-weight: 500;
   }
 
   .fc-badge.ok {
-    background: color-mix(in srgb, var(--color-action) 16%, transparent);
+    padding: 0;
+    background: var(--color-saved);
     color: var(--color-success);
   }
 
@@ -588,8 +815,8 @@
   }
 
   .fc-badge.err {
-    background: var(--color-error);
-    color: var(--color-on-error);
+    background: var(--color-error-surface);
+    color: var(--color-error-ink);
   }
 
   .fc-stats {
@@ -600,20 +827,30 @@
   }
 
   .fc-bar {
+    display: flex;
+    gap: 1px;
     height: 4px;
     border-radius: var(--radius-full);
     background: color-mix(in srgb, var(--color-ink) 10%, transparent);
     overflow: hidden;
   }
 
-  .fc-bar-fill {
-    height: 100%;
+  .fc-bar span {
+    min-width: 3px;
     background: var(--color-action);
     transition: width 180ms var(--ease-move);
   }
 
+  .fc-bar [data-kind='warn'] {
+    background: var(--color-tally);
+  }
+
+  .fc-bar [data-kind='error'] {
+    background: var(--color-error);
+  }
+
   .findings-section {
-    flex: 1;
+    flex: 1 0 280px;
     min-height: 0;
     display: flex;
     flex-direction: column;
@@ -688,6 +925,7 @@
 
   .findings-table {
     width: 100%;
+    table-layout: fixed;
     border-collapse: collapse;
   }
 
@@ -713,6 +951,15 @@
     cursor: pointer;
   }
 
+  .findings-table tbody tr {
+    /* The heading stays over the first rows. */
+    scroll-margin-top: 36px;
+  }
+
+  .findings-table tbody tr:focus-visible {
+    outline-offset: -3px;
+  }
+
   .findings-table tbody tr:hover {
     background: var(--color-hover);
   }
@@ -722,12 +969,21 @@
   }
 
   .code-cell {
+    overflow: hidden;
     font-weight: 500;
+    text-overflow: ellipsis;
     white-space: nowrap;
   }
 
-  .path-cell {
-    max-width: 320px;
+  .status-col {
+    width: 148px;
+  }
+
+  .check-col {
+    width: 150px;
+  }
+
+  .path-line {
     display: flex;
     align-items: center;
     gap: 6px;
@@ -744,21 +1000,181 @@
     white-space: nowrap;
   }
 
-  .size-cell {
+  .dir {
+    flex: 1 1000 0;
+    min-width: 0;
+    color: var(--color-subtle);
+    font-size: var(--text-caption);
+  }
+
+  .name {
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+
+  .findings-table .size-cell {
+    width: 84px;
     text-align: right;
     color: var(--color-subtle);
     white-space: nowrap;
   }
 
-  .msg-cell {
-    color: var(--color-muted);
-    max-width: 280px;
+  .findings-table .msg-cell {
+    width: 32%;
     overflow: hidden;
+    color: var(--color-muted);
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
+  /* The inspector has what a narrow table leaves out. */
+  @container stock (max-width: 760px) {
+    .findings-table .msg-cell {
+      display: none;
+    }
+  }
+
+  @container stock (max-width: 700px) {
+    .headline-text h1 {
+      font-size: var(--text-title);
+      line-height: 32px;
+    }
+
+    .csv-label,
+    .next-tier {
+      display: none;
+    }
+
+    .seg-pill {
+      padding: 0 8px;
+    }
+  }
+
+  /* The files keep a height to work in, and the pane scrolls to them. */
+  @container stock (max-width: 440px) {
+    .section-hint,
+    .findings-table :is(.status-col, .status-cell) {
+      display: none;
+    }
+
+    .folder-grid {
+      max-height: 92px;
+    }
+  }
+
+  @container stock (max-width: 540px) {
+    .headline {
+      flex-wrap: wrap;
+    }
+
+    .headline-text {
+      flex-basis: calc(100% - 100px);
+    }
+
+    .headline-action {
+      flex: 1 0 100%;
+      align-items: stretch;
+    }
+
+    .headline-action .button.primary,
+    .headline-action .button.stop {
+      flex: 1;
+    }
+
+    .headline-note {
+      justify-content: center;
+    }
+
+    .findings-table .size-cell {
+      display: none;
+    }
+
+    .status-col,
+    .check-col {
+      width: 126px;
+    }
+
+    .filter-pills {
+      flex-wrap: wrap;
+    }
+  }
+
+  .blocker {
+    flex: none;
+    padding: var(--space-3) var(--space-4) var(--space-4);
+    border: 1px solid transparent;
+    border-radius: var(--radius-card);
+    background: var(--color-warn-surface);
+    color: var(--color-warn-ink);
+    overflow-wrap: anywhere;
+    user-select: text;
+  }
+
+  .blocker h2 {
+    margin: 0;
+    font-size: var(--text-card);
+    font-weight: 500;
+  }
+
+  .blocker p {
+    margin: 2px 0 0;
+    max-width: 68ch;
+  }
+
+  .blocker-path {
+    font-weight: 500;
+  }
+
+  .blocker-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2) var(--space-4);
+    margin-top: var(--space-3);
+  }
+
+  .link-button {
+    padding: 2px 0;
+    border: 0;
+    background: none;
+    color: var(--color-action);
+    font-weight: 500;
+  }
+
+  .link-button:hover {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+
+  .blocker .link-button {
+    color: inherit;
+  }
+
+  .empty-action {
+    margin-top: var(--space-3);
+  }
+
+  .depths {
+    display: grid;
+    grid-template-columns: auto minmax(0, 44ch);
+    gap: var(--space-2) var(--space-4);
+    margin: var(--space-2) 0 0;
+    text-align: left;
+  }
+
+  .depths dt {
+    font-weight: 500;
+  }
+
+  .depths dd {
+    margin: 0;
+    color: var(--color-subtle);
+  }
+
   .table-footer {
+    display: flex;
+    justify-content: space-between;
+    gap: var(--space-4);
     padding: 8px 12px;
     font-size: var(--text-caption);
     color: var(--color-subtle);

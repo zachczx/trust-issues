@@ -1,5 +1,6 @@
 <script>
   import Icon from './Icon.svelte';
+  import RunLog from './RunLog.svelte';
   import { previewUrl } from './bridge.js';
   import {
     codeLabel,
@@ -7,13 +8,17 @@
     formatDateTime,
     formatDuration,
     formatNumber,
-    formatTime,
+    formatTimeLeft,
+    statusLabel,
     tierLabel,
   } from './format.js';
+  import { verdict } from './summary.js';
 
   let {
     activeTab,
     snapshot,
+    quietSecs = 0,
+    stopping = false,
     activeRun,
     logs,
     selectedFinding,
@@ -24,12 +29,19 @@
     onSelectRun,
     onResumeRun,
     onOpenPreview,
+    onOpenLogFile,
+    onShowFindings,
+    onShowSummary,
+    onLogMenu,
+    onRunMenu,
     onRevealFile,
     onCopyText,
   } = $props();
 
   let rawLog = $state(false);
   let running = $derived(snapshot?.running ?? false);
+  // A whole video is decoded in tier 3, which takes minutes for a long one.
+  let slow = $derived(quietSecs >= (snapshot?.tier === 'tier3' ? 600 : 180));
   let paused = $derived(!running && activeRun?.status === 'stopped');
 
   let pct = $derived(
@@ -71,9 +83,11 @@
           <div class={['progress', paused && 'paused']}>
             <div class="progress-step tabular">
               {#if running}
-                {snapshot.eta_secs != null && snapshot.eta_secs > 1
-                  ? `${formatDuration(snapshot.eta_secs)} left`
-                  : `${pct.toFixed(1)}%`}
+                {stopping
+                  ? 'Stopping…'
+                  : snapshot.eta_secs != null
+                    ? formatTimeLeft(snapshot.eta_secs)
+                    : `${Math.floor(pct)}% checked`}
               {:else if activeRun?.status === 'completed'}
                 Audit complete
               {:else if activeRun?.status === 'stopped'}
@@ -93,7 +107,7 @@
               <div class="progress-fill" style={`width: ${pct}%`}></div>
             </div>
             <div class="progress-text">
-              <span>{tierLabel(running ? snapshot.tier : activeRun?.tier)}</span>
+              <span>{formatBytes(running ? snapshot.bytes_scanned : activeRun?.bytes_scanned)} read</span>
               <strong>{formatNumber(running ? snapshot.checked_files : activeRun?.checked_files)} / {formatNumber(running ? snapshot.total_files : activeRun?.total_files)}</strong>
             </div>
           </div>
@@ -111,13 +125,27 @@
               <span class="summary-label">Errors</span>
               <strong>{formatNumber(running ? snapshot.error_count : activeRun?.error_count)}</strong>
             </div>
+            <div>
+              <span class="summary-label">Not fully checked</span>
+              <strong>{formatNumber(running ? snapshot.unverified_count : activeRun?.unverified_count)}</strong>
+            </div>
           </div>
 
           {#if running}
             <div class="run-pace-bar">
               <span>{snapshot.files_per_sec.toFixed(1)} files/s · {snapshot.mb_per_sec.toFixed(1)} MB/s</span>
-              <span>{formatDuration(snapshot.elapsed_secs)} elapsed</span>
+              <span>{formatDuration(snapshot.elapsed_secs + quietSecs)} elapsed</span>
             </div>
+            {#if quietSecs >= 20}
+              <p class={['quiet tabular', slow && 'slow']}>
+                Last file finished {formatDuration(quietSecs)} ago.
+                {#if stopping}
+                  The files being read are finished first.
+                {:else if slow}
+                  A long video can take this long, and so can a drive with trouble reading.
+                {/if}
+              </p>
+            {/if}
           {/if}
         </div>
       {/if}
@@ -125,6 +153,9 @@
       <div class="log-head">
         <span class="log-title">Activity</span>
         <div class="log-actions">
+          {#if !running && activeRun?.status === 'completed'}
+            <button type="button" class="mini-btn" onclick={onShowSummary}>Summary</button>
+          {/if}
           <button type="button" class={['mini-btn', rawLog && 'on']} onclick={() => (rawLog = !rawLog)}>
             Verbose
           </button>
@@ -134,30 +165,16 @@
         </div>
       </div>
 
-      <div class="log-list">
-        {#if !logs || logs.length === 0}
-          <p class="muted-note">No runs yet.</p>
-        {:else if rawLog}
-          <pre class="mono raw-pre">{logs.map((l) => `${formatTime(l.ts)} [${l.level.toUpperCase()}] ${l.message}`).join('\n')}</pre>
-        {:else}
-          {#each logs as entry (entry.ts + entry.message + entry.id)}
-            <div class="log-row">
-              <span class="log-badge" data-level={entry.level}>
-                <Icon
-                  name={entry.level === 'error' || entry.level === 'warn'
-                    ? 'priority'
-                    : entry.level === 'ok'
-                      ? 'check'
-                      : 'dot'}
-                  size={13}
-                />
-              </span>
-              <span class="log-msg">{entry.message}</span>
-              <span class="log-time tabular">{formatTime(entry.ts)}</span>
-            </div>
-          {/each}
-        {/if}
-      </div>
+      {#key activeRun?.id}
+        <RunLog
+          entries={logs}
+          verbose={rawLog}
+          live={running}
+          onOpenFile={onOpenLogFile}
+          onMenu={onLogMenu}
+          onShowFindings={(filter) => onShowFindings(filter === 'all' ? 'issues' : filter)}
+        />
+      {/key}
     </div>
 
   {:else if activeTab === 'inspector'}
@@ -170,7 +187,7 @@
         <div class="insp-card">
           <div class="insp-top">
             <span class={`pill pill-${selectedFinding.status}`}>
-              {selectedFinding.status === 'ok' ? 'Healthy' : selectedFinding.status === 'warn' ? 'Warning' : 'Error'}
+              {statusLabel(selectedFinding.status)}
             </span>
             <span class="insp-code">{codeLabel(selectedFinding.code)}</span>
           </div>
@@ -185,7 +202,7 @@
               onclick={() => onOpenPreview(selectedFinding)}
               title="Open full viewer"
             >
-              <img src={previewUrl(selectedFinding.rel_path)} alt={selectedFinding.rel_path} loading="lazy" />
+              <img src={previewUrl(selectedFinding)} alt={selectedFinding.rel_path} loading="lazy" />
               <span class="preview-cap">
                 {selectedFinding.media_kind === 'video' ? 'First video frame · Click to enlarge' : 'Click to inspect pixels'}
               </span>
@@ -193,7 +210,7 @@
           {/if}
 
           <div class="insp-actions">
-            <button type="button" class="button secondary compact" onclick={() => onRevealFile(selectedFinding.rel_path)}>
+            <button type="button" class="button secondary compact" onclick={() => onRevealFile(selectedFinding)}>
               <Icon name="folder" size={16} />
               Reveal in Explorer
             </button>
@@ -251,25 +268,22 @@
         <p class="muted-note">Past audit runs are stored in SQLite off your backup drive.</p>
       {:else}
         {#each recentRuns as run (run.id)}
-          <div class={['hist-card', activeRun?.id === run.id && 'current']}>
+          <div
+            class={['hist-card', activeRun?.id === run.id && 'current']}
+            role="group"
+            oncontextmenu={(event) => onRunMenu(event, run)}
+          >
             <button type="button" class="hist-main" onclick={() => onSelectRun(run.id)}>
               <div class="hist-top">
-                <span class="hist-tier">{tierLabel(run.tier)}</span>
-                <span class={`pill pill-${run.error_count > 0 ? 'error' : run.warn_count > 0 ? 'warn' : run.status === 'completed' ? 'ok' : 'neutral'}`}>
-                  {run.status}
-                </span>
+                <span class="hist-dot" data-tone={verdict(run).tone} aria-hidden="true"></span>
+                <span class="hist-result">{verdict(run).text}</span>
               </div>
               <div class="hist-meta tabular">
                 <span>{formatDateTime(run.started_at)}</span>
-                <span>{formatNumber(run.checked_files)} / {formatNumber(run.total_files)}</span>
+                <span>{tierLabel(run.tier)}</span>
+                <span>{formatNumber(run.checked_files)} files</span>
               </div>
-              <div class="hist-counts tabular">
-                <span>{formatNumber(run.ok_count)} ok</span>
-                <span>·</span>
-                <span>{formatNumber(run.warn_count)} warn</span>
-                <span>·</span>
-                <span>{formatNumber(run.error_count)} err</span>
-              </div>
+              <div class="hist-root path-text" title={run.target_root}>{run.target_root}</div>
             </button>
             {#if run.status === 'stopped' && run.checked_files < run.total_files && !running}
               <button type="button" class="button secondary compact hist-resume" onclick={() => onResumeRun(run.id)}>
@@ -500,6 +514,20 @@
     font-variant-numeric: tabular-nums;
   }
 
+  .quiet {
+    margin: 0 var(--space-4) 10px;
+    color: var(--color-subtle);
+    font-size: var(--text-caption);
+    line-height: 16px;
+  }
+
+  .quiet.slow {
+    margin: 0;
+    padding: var(--space-2) var(--space-4);
+    background: var(--color-warn-surface);
+    color: var(--color-warn-ink);
+  }
+
   .log-head {
     display: flex;
     align-items: center;
@@ -534,73 +562,6 @@
     background: var(--color-chosen);
     color: var(--color-ink);
     box-shadow: var(--shadow-chosen);
-  }
-
-  .log-list {
-    flex: 1;
-    min-height: 0;
-    overflow-y: auto;
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-  }
-
-  .log-row {
-    display: grid;
-    grid-template-columns: 20px 1fr auto;
-    gap: 8px;
-    align-items: start;
-    padding: 4px 6px;
-    border-radius: 8px;
-    font-size: var(--text-caption);
-    line-height: 16px;
-  }
-
-  .log-badge {
-    width: 18px;
-    height: 18px;
-    border-radius: 999px;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    color: var(--color-subtle);
-  }
-
-  .log-badge[data-level='ok'] {
-    color: var(--color-success);
-  }
-
-  .log-badge[data-level='warn'] {
-    background: var(--color-alert-fill);
-    color: var(--color-alert-fill-ink);
-  }
-
-  .log-badge[data-level='error'] {
-    background: var(--color-error-surface);
-    color: var(--color-error-ink);
-  }
-
-  .log-msg {
-    color: var(--color-ink);
-    word-break: break-word;
-  }
-
-  .log-time {
-    color: var(--color-subtle);
-    white-space: nowrap;
-  }
-
-  .raw-pre {
-    margin: 0;
-    padding: 10px;
-    border-radius: var(--radius-card);
-    background: var(--color-sheet);
-    border: 1px solid var(--color-edge);
-    font-size: 11.5px;
-    line-height: 17px;
-    white-space: pre-wrap;
-    word-break: break-all;
-    color: var(--color-muted);
   }
 
   .insp-card,
@@ -727,7 +688,8 @@
   }
 
   .hist-card.current {
-    border-color: var(--color-action);
+    border-color: transparent;
+    box-shadow: inset 0 0 0 2px var(--color-action);
   }
 
   .hist-main {
@@ -741,25 +703,51 @@
   .hist-top {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 8px;
+    gap: var(--space-2);
   }
 
-  .hist-tier {
+  .hist-dot {
+    flex: none;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--color-outline);
+  }
+
+  .hist-dot[data-tone='settled'] {
+    background: var(--color-action);
+  }
+
+  .hist-dot[data-tone='warn'] {
+    background: var(--color-slot-edge);
+  }
+
+  .hist-dot[data-tone='error'] {
+    background: var(--color-error);
+  }
+
+  .hist-result {
     font-weight: 500;
   }
 
   .hist-meta,
-  .hist-counts {
-    display: flex;
-    gap: 8px;
-    justify-content: space-between;
-    font-size: var(--text-caption);
+  .hist-root {
+    padding-left: var(--space-4);
     color: var(--color-subtle);
+    font-size: var(--text-caption);
+    line-height: 16px;
   }
 
-  .hist-counts {
-    justify-content: flex-start;
+  .hist-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 var(--space-3);
+  }
+
+  .hist-root {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .hist-resume {

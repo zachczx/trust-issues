@@ -26,6 +26,16 @@ export function formatDuration(secs) {
   return `${h}h ${remM}m`;
 }
 
+// The time left, no more exact than it can be known.
+export function formatTimeLeft(secs) {
+  if (secs < 60) return 'Under a minute left';
+  const minutes = Math.round(secs / 60);
+  if (minutes < 60) return `About ${minutes} min left`;
+  const round = Math.round(minutes / 5) * 5;
+  const rest = round % 60;
+  return `About ${Math.floor(round / 60)} h${rest ? ` ${rest} min` : ''} left`;
+}
+
 export function formatTime(iso) {
   if (!iso) return '—';
   const d = new Date(iso);
@@ -58,6 +68,11 @@ export function tierLabel(tier) {
   }
 }
 
+export function statusLabel(status) {
+  const map = { ok: 'Healthy', warn: 'Warning', error: 'Error', unverified: 'Not fully checked' };
+  return map[status] || status;
+}
+
 export function codeLabel(code) {
   const map = {
     ok: 'Healthy',
@@ -68,7 +83,8 @@ export function codeLabel(code) {
     truncated_jpeg: 'Truncated JPEG',
     truncated_png: 'Truncated PNG',
     truncated_gif: 'Truncated GIF',
-    truncated_heic: 'Truncated HEIC',
+    truncated_heic: 'Truncated HEIC or AVIF',
+    truncated_psd: 'Truncated PSD',
     truncated_video: 'Truncated video',
     missing_moov: 'Missing moov',
     missing_mdat: 'Missing mdat',
@@ -80,6 +96,10 @@ export function codeLabel(code) {
     io_error: 'I/O error',
     non_media: 'Non-media',
     tool_error: 'Tool error',
+    tool_missing: 'Tool missing',
+    unreadable: 'Cannot be read',
+    unsupported_format: 'Unsupported format',
+    check_crashed: 'Decoder crashed',
   };
   return map[code] || code;
 }
