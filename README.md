@@ -37,6 +37,6 @@ pnpm build
 
 # 2. Build native Tauri v2 desktop binary
 cd ..\src-tauri
-cargo build --release
+cargo build --release --features tauri/custom-protocol
 # Runs: src-tauri\target\release\trust-issues.exe
 ```
