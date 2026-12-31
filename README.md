@@ -27,6 +27,8 @@ JPEGs are decoded strictly, so damage in the middle of a picture is found. WebP,
 
 A video tool that makes no progress for 3 minutes is stopped, and an audit stops if its results cannot be saved.
 
+When an audit finishes, a summary shows what was found by kind and by folder, and each row opens the files behind it. The log can be filtered to errors, warnings or files not fully checked. The viewer steps through the listed pictures and video frames with the arrow keys, zooms with the wheel, and says so when a file is too damaged to show.
+
 ## Build & Run
 
 ```powershell

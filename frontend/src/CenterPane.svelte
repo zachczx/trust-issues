@@ -1,6 +1,7 @@
 <script>
   import Icon from './Icon.svelte';
   import { codeLabel, formatBytes, formatNumber, statusLabel, tierLabel } from './format.js';
+  import { verdict } from './summary.js';
 
   let {
     inventory,
@@ -19,6 +20,8 @@
     statusFilter,
     folderFilter,
     searchQuery,
+    codeFilter,
+    onClearCode,
     onStartAudit,
     onResumeAudit,
     onStopAudit,
@@ -98,37 +101,23 @@
     }));
   });
 
+  let result = $derived(!running && activeRun ? verdict(activeRun) : null);
+
   let tileState = $derived.by(() => {
-    if (!activeRun && !running) return 'idle';
+    if (result) return result.tone;
+    if (!running) return 'idle';
     if (errorCount > 0) return 'error';
-    if (unverifiedCount > 0 || warnCount > 0) return 'warn';
-    if (running || paused) return 'running';
-    return checkedCount > 0 ? 'settled' : 'idle';
+    return unverifiedCount > 0 || warnCount > 0 ? 'warn' : 'running';
   });
 
   let headlineText = $derived.by(() => {
     if (running) {
       return `Auditing ${formatNumber(checkedCount)} of ${formatNumber(totalCount)}`;
     }
-    if (!activeRun) {
-      if (inventoryLoading) return 'Reading archive…';
-      if (inventory) return `${formatNumber(inventory.total_files)} files ready`;
-      return 'Ready to audit';
-    }
-    if (errorCount > 0) {
-      return `${formatNumber(errorCount)} ${errorCount === 1 ? 'file needs' : 'files need'} attention`;
-    }
-    if (paused) {
-      return `Paused at ${formatNumber(checkedCount)} of ${formatNumber(totalCount)}`;
-    }
-    if (unverifiedCount > 0) {
-      return `No errors found · ${formatNumber(unverifiedCount)} not fully checked`;
-    }
-    if (warnCount > 0) {
-      return `No errors · ${formatNumber(warnCount)} ${warnCount === 1 ? 'warning' : 'warnings'}`;
-    }
-    if (checkedCount === 0) return 'No files found to check';
-    return activeRun.tier === 'tier1' ? 'No structural problems found' : 'All audited files healthy';
+    if (result) return result.text;
+    if (inventoryLoading) return 'Reading archive…';
+    if (inventory) return `${formatNumber(inventory.total_files)} files ready`;
+    return 'Ready to audit';
   });
 
   let subtitleText = $derived.by(() => {
@@ -291,6 +280,12 @@
           </button>
         {/each}
       </div>
+
+      {#if codeFilter}
+        <button class="button secondary compact clear-btn" type="button" onclick={onClearCode}>
+          Showing {codeLabel(codeFilter)} ×
+        </button>
+      {/if}
 
       <div class="search-wrap">
         <Icon name="search" size={16} />
@@ -586,6 +581,8 @@
   }
 
   .fc-badge {
+    flex: none;
+    white-space: nowrap;
     display: inline-flex;
     align-items: center;
     padding: 1px 6px;

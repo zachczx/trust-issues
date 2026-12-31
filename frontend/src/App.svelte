@@ -4,7 +4,8 @@
   import LeftRail from './LeftRail.svelte';
   import CenterPane from './CenterPane.svelte';
   import RightPane from './RightPane.svelte';
-  import PreviewModal from './PreviewModal.svelte';
+  import PhotoViewer from './PhotoViewer.svelte';
+  import RunSummary from './RunSummary.svelte';
   import {
     exportCsv,
     getFindings,
@@ -22,6 +23,7 @@
     stopRun,
   } from './bridge.js';
   import { tierLabel } from './format.js';
+  import { canPreview, groupByCode, isDrawn } from './summary.js';
 
   let settings = $state({
     target_root: '',
@@ -53,6 +55,7 @@
 
   let statusFilter = $state('issues');
   let folderFilter = $state('all');
+  let codeFilter = $state('');
   let searchQuery = $state('');
   let findings = $state([]);
   let findingsTotal = $state(0);
@@ -61,7 +64,8 @@
   let selectedFinding = $state(null);
   let inspectData = $state(null);
   let inspectLoading = $state(false);
-  let previewFinding = $state(null);
+  let viewer = $state(null); // { items, index, more }
+  let summary = $state(null); // { run, folders, groups, uncounted, pictures }
 
   let toastMsg = $state('');
   let toastTimer = null;
@@ -146,6 +150,7 @@
   }
 
   async function loadRun(runId) {
+    if (runId !== activeRun?.id) codeFilter = '';
     try {
       const data = await getRunDetail(runId);
       activeRun = data.run;
@@ -175,22 +180,82 @@
     }, 650);
   }
 
+  let findingsRequest = 0;
   async function loadFindings() {
     if (!activeRun?.id) return;
+    const request = ++findingsRequest;
     findingsLoading = true;
     try {
       const page = await getFindings(activeRun.id, {
         status: statusFilter,
         folder: folderFilter,
+        code: codeFilter,
         q: searchQuery,
         limit: 300,
         offset: 0,
       });
+      // An answer to an earlier filter may come after this one.
+      if (request !== findingsRequest) return;
       findings = page.items || [];
       findingsTotal = page.total || 0;
     } finally {
-      findingsLoading = false;
+      if (request === findingsRequest) findingsLoading = false;
     }
+  }
+
+  // Shows the findings that match only what is given.
+  function showFindings({ status = 'issues', folder = 'all', code = '' }) {
+    summary = null;
+    statusFilter = status;
+    folderFilter = folder;
+    codeFilter = code;
+    searchQuery = '';
+    loadFindings();
+  }
+
+  async function openSummary() {
+    const run = activeRun;
+    try {
+      // The most the backend gives at once, with the errors first.
+      const page = await getFindings(run.id, { status: 'issues', limit: 2000 });
+      if (snapshot.running || activeRun?.id !== run.id) return;
+      summary = {
+        run,
+        folders: folderProgress,
+        groups: groupByCode(page.items),
+        uncounted: page.total - page.items.length,
+        pictures: page.items.filter(isDrawn),
+      };
+    } catch (err) {
+      showToast(String(err));
+    }
+  }
+
+  function openViewer(item) {
+    const items = findings.filter(canPreview);
+    const index = items.findIndex((f) => f.run_id === item.run_id && f.rel_path === item.rel_path);
+    if (index >= 0) {
+      viewer = { items, index, more: findingsTotal > findings.length };
+    } else if (canPreview(item)) {
+      viewer = { items: [item], index: 0, more: false };
+    } else {
+      showToast('This file has no picture to show');
+    }
+  }
+
+  // The log has a file's path. Its result may not be saved yet during a run, and
+  // then the line itself says enough to inspect it.
+  async function openLogFile({ path, message, code, level }) {
+    const run_id = activeRun?.id;
+    if (!run_id) return;
+    let found = findings.find((f) => f.rel_path === path);
+    if (!found) {
+      const page = await getFindings(run_id, { q: path, limit: 50 }).catch(() => null);
+      found = page?.items.find((f) => f.rel_path === path);
+    }
+    handleSelectFinding(
+      found ?? { run_id, rel_path: path, status: level, code, message, media_kind: '', size_bytes: 0 }
+    );
   }
 
   async function handleStartAudit(resumeRunId = null) {
@@ -206,6 +271,8 @@
           };
       const run = await startRun(args);
       activeRun = run;
+      summary = null;
+      codeFilter = '';
       logs = [];
       findings = [];
       findingsTotal = 0;
@@ -238,7 +305,12 @@
     inspectLoading = true;
     inspectData = null;
     try {
-      inspectData = await inspectFile(item.run_id, item.rel_path);
+      const data = await inspectFile(item.run_id, item.rel_path);
+      if (selectedFinding?.rel_path !== item.rel_path) return;
+      inspectData = data;
+      if (!item.media_kind) {
+        selectedFinding = { ...item, media_kind: data.media_kind, size_bytes: data.size_bytes };
+      }
     } catch (err) {
       showToast(String(err));
     } finally {
@@ -289,6 +361,8 @@
   }
 
   function handleKeydown(e) {
+    // The shortcuts are for the window, not for a dialog over it.
+    if (document.querySelector('dialog[open]')) return;
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') {
       e.preventDefault();
       railOpen = !railOpen;
@@ -335,12 +409,16 @@
           scheduleFindingsRefresh();
         }
       } else if (msg.type === 'log') {
-        logs = [...logs.slice(-499), { id: Date.now() + Math.random(), ...msg }];
+        logs = [...logs.slice(-399), { id: Date.now() + Math.random(), ...msg }];
       } else if (msg.type === 'finding') {
         scheduleFindingsRefresh();
       } else if (msg.type === 'run_finished') {
         recentRuns = await listRuns();
         if (msg.run_id) await loadRun(msg.run_id);
+        if (msg.status === 'completed' && activeRun?.id === msg.run_id) {
+          await openSummary();
+          return;
+        }
         showToast(
           msg.status !== 'completed'
             ? `Audit stopped: ${msg.checked_files.toLocaleString()} files checked`
@@ -510,14 +588,20 @@
       {statusFilter}
       {folderFilter}
       {searchQuery}
+      {codeFilter}
       onStartAudit={() => handleStartAudit(null)}
       onResumeAudit={(id) => handleStartAudit(id)}
       onStopAudit={handleStopAudit}
       onExportCsv={handleExportCsv}
       onSelectFinding={handleSelectFinding}
-      onOpenPreview={(item) => (previewFinding = item)}
+      onOpenPreview={openViewer}
+      onClearCode={() => {
+        codeFilter = '';
+        loadFindings();
+      }}
       onChangeStatusFilter={(s) => {
         statusFilter = s;
+        codeFilter = '';
         loadFindings();
       }}
       onChangeFolderFilter={(f) => {
@@ -551,17 +635,38 @@
       onChangeTab={(t) => (rightTab = t)}
       onSelectRun={loadRun}
       onResumeRun={(id) => handleStartAudit(id)}
-      onOpenPreview={(item) => (previewFinding = item)}
+      onOpenPreview={openViewer}
+      onOpenLogFile={openLogFile}
+      onShowFindings={(status) => showFindings({ status })}
+      onShowSummary={openSummary}
       onRevealFile={handleRevealFile}
       onCopyText={copyText}
     />
   </div>
 
-  <PreviewModal
-    finding={previewFinding}
-    onClose={() => (previewFinding = null)}
-    onReveal={handleRevealFile}
-  />
+  <!-- A run that ends while the viewer is open shows its summary after it. -->
+  {#if summary && (!viewer || viewer.overSummary)}
+    <RunSummary
+      {...summary}
+      onView={(items, index) => (viewer = { items, index, more: false, overSummary: true })}
+      onShowCode={(group) => showFindings(group)}
+      onShowFolder={(folder) => showFindings({ folder })}
+      onShowIssues={() => showFindings({})}
+      onExport={() => handleExportCsv(summary.run.id, false)}
+      onClose={() => (summary = null)}
+    />
+  {/if}
+
+  {#if viewer}
+    <PhotoViewer
+      items={viewer.items}
+      bind:index={viewer.index}
+      more={viewer.more}
+      onReveal={handleRevealFile}
+      onCopyPath={(item) => copyText(item.rel_path, 'Path copied')}
+      onClose={() => (viewer = null)}
+    />
+  {/if}
 
   {#if toastMsg}
     <div class="toast" role="status">{toastMsg}</div>

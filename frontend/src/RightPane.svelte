@@ -1,5 +1,6 @@
 <script>
   import Icon from './Icon.svelte';
+  import RunLog from './RunLog.svelte';
   import { previewUrl } from './bridge.js';
   import {
     codeLabel,
@@ -7,7 +8,6 @@
     formatDateTime,
     formatDuration,
     formatNumber,
-    formatTime,
     statusLabel,
     tierLabel,
   } from './format.js';
@@ -25,6 +25,9 @@
     onSelectRun,
     onResumeRun,
     onOpenPreview,
+    onOpenLogFile,
+    onShowFindings,
+    onShowSummary,
     onRevealFile,
     onCopyText,
   } = $props();
@@ -130,6 +133,9 @@
       <div class="log-head">
         <span class="log-title">Activity</span>
         <div class="log-actions">
+          {#if !running && activeRun?.status === 'completed'}
+            <button type="button" class="mini-btn" onclick={onShowSummary}>Summary</button>
+          {/if}
           <button type="button" class={['mini-btn', rawLog && 'on']} onclick={() => (rawLog = !rawLog)}>
             Verbose
           </button>
@@ -139,30 +145,15 @@
         </div>
       </div>
 
-      <div class="log-list">
-        {#if !logs || logs.length === 0}
-          <p class="muted-note">No runs yet.</p>
-        {:else if rawLog}
-          <pre class="mono raw-pre">{logs.map((l) => `${formatTime(l.ts)} [${l.level.toUpperCase()}] ${l.message}`).join('\n')}</pre>
-        {:else}
-          {#each logs as entry (entry.ts + entry.message + entry.id)}
-            <div class="log-row">
-              <span class="log-badge" data-level={entry.level}>
-                <Icon
-                  name={['error', 'warn', 'unverified'].includes(entry.level)
-                    ? 'priority'
-                    : entry.level === 'ok'
-                      ? 'check'
-                      : 'dot'}
-                  size={13}
-                />
-              </span>
-              <span class="log-msg">{entry.message}</span>
-              <span class="log-time tabular">{formatTime(entry.ts)}</span>
-            </div>
-          {/each}
-        {/if}
-      </div>
+      {#key activeRun?.id}
+        <RunLog
+          entries={logs}
+          verbose={rawLog}
+          live={running}
+          onOpenFile={onOpenLogFile}
+          onShowFindings={(filter) => onShowFindings(filter === 'all' ? 'issues' : filter)}
+        />
+      {/key}
     </div>
 
   {:else if activeTab === 'inspector'}
@@ -543,74 +534,6 @@
     background: var(--color-chosen);
     color: var(--color-ink);
     box-shadow: var(--shadow-chosen);
-  }
-
-  .log-list {
-    flex: 1;
-    min-height: 0;
-    overflow-y: auto;
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-  }
-
-  .log-row {
-    display: grid;
-    grid-template-columns: 20px 1fr auto;
-    gap: 8px;
-    align-items: start;
-    padding: 4px 6px;
-    border-radius: 8px;
-    font-size: var(--text-caption);
-    line-height: 16px;
-  }
-
-  .log-badge {
-    width: 18px;
-    height: 18px;
-    border-radius: 999px;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    color: var(--color-subtle);
-  }
-
-  .log-badge[data-level='ok'] {
-    color: var(--color-success);
-  }
-
-  .log-badge[data-level='warn'],
-  .log-badge[data-level='unverified'] {
-    background: var(--color-alert-fill);
-    color: var(--color-alert-fill-ink);
-  }
-
-  .log-badge[data-level='error'] {
-    background: var(--color-error-surface);
-    color: var(--color-error-ink);
-  }
-
-  .log-msg {
-    color: var(--color-ink);
-    word-break: break-word;
-  }
-
-  .log-time {
-    color: var(--color-subtle);
-    white-space: nowrap;
-  }
-
-  .raw-pre {
-    margin: 0;
-    padding: 10px;
-    border-radius: var(--radius-card);
-    background: var(--color-sheet);
-    border: 1px solid var(--color-edge);
-    font-size: 11.5px;
-    line-height: 17px;
-    white-space: pre-wrap;
-    word-break: break-all;
-    color: var(--color-muted);
   }
 
   .insp-card,
