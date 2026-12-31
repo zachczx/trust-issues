@@ -1,0 +1,306 @@
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+  min-width: 320px;
+  overflow: hidden;
+}
+
+body {
+  background: var(--color-canvas);
+  color: var(--color-ink);
+  font-family: var(--font-ui);
+  font-size: var(--text-body);
+  line-height: 20px;
+  user-select: none;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Windows 11 Mica shows through from the title bar across the outer panes. */
+@media (prefers-reduced-transparency: no-preference) {
+  :root[data-mica] body {
+    background: transparent;
+  }
+}
+
+input,
+textarea,
+.log-list,
+.path-text,
+.mono {
+  user-select: text;
+}
+
+button,
+input,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+  border: none;
+  background: transparent;
+  padding: 0;
+}
+
+button:disabled {
+  cursor: not-allowed;
+}
+
+::selection {
+  background: var(--color-rule);
+  color: var(--color-ink);
+}
+
+:focus-visible {
+  outline: 3px solid var(--color-focus);
+  outline-offset: 2px;
+}
+
+h1,
+h2,
+h3,
+h4,
+strong,
+th {
+  font-weight: 500;
+}
+
+kbd {
+  flex: none;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: color-mix(in srgb, currentColor 13%, transparent);
+  font-family: inherit;
+  font-size: var(--text-caption);
+  font-weight: 500;
+  line-height: 18px;
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.mono {
+  font-family: var(--font-data);
+}
+
+.keep-end {
+  direction: rtl;
+  text-align: left;
+}
+
+/* Buttons — Material 3 pill that squares to 8px while pressed, spring on release. */
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  min-height: var(--control);
+  padding: 0 var(--space-4);
+  border-radius: var(--radius-button);
+  border: 1px solid transparent;
+  font-weight: 500;
+  white-space: nowrap;
+  transition:
+    background-color 140ms var(--ease-move),
+    border-radius var(--spring-fast);
+}
+
+.button:active:not(:disabled),
+.icon-button:active:not(:disabled),
+.rail-toggle:active:not(:disabled) {
+  border-radius: var(--radius-pressed);
+}
+
+.button.compact {
+  padding: 0 var(--space-3);
+}
+
+.button.primary {
+  min-height: 48px;
+  padding: 0 var(--space-5);
+  background: var(--color-action);
+  color: var(--color-action-ink);
+  font-size: var(--text-card);
+  line-height: 24px;
+}
+
+.button.primary:hover:not(:disabled) {
+  background: var(--color-action-hover);
+}
+
+.button.primary:disabled {
+  background: color-mix(in srgb, var(--color-ink) 12%, transparent);
+  color: color-mix(in srgb, var(--color-ink) 45%, transparent);
+}
+
+.button.secondary {
+  background: var(--color-tonal);
+  color: var(--color-tonal-ink);
+}
+
+.button.secondary:hover:not(:disabled) {
+  background: var(--color-tonal-hover);
+}
+
+.button.secondary:disabled {
+  background: color-mix(in srgb, var(--color-ink) 12%, transparent);
+  color: color-mix(in srgb, var(--color-ink) 45%, transparent);
+}
+
+.button.stop {
+  background: var(--color-error-surface);
+  color: var(--color-error-ink);
+}
+
+.button.stop:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-error-ink) 8%, var(--color-error-surface));
+}
+
+.button.stop.large {
+  min-height: 48px;
+  padding: 0 var(--space-5);
+  font-size: var(--text-card);
+}
+
+.button.ghost {
+  color: var(--color-muted);
+}
+
+.button.ghost:hover:not(:disabled) {
+  background: var(--color-hover);
+  color: var(--color-ink);
+}
+
+.icon-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: var(--control);
+  height: var(--control);
+  border: 1px solid transparent;
+  border-radius: var(--radius-button);
+  background: transparent;
+  color: var(--color-muted);
+  transition:
+    background-color 140ms var(--ease-move),
+    border-radius var(--spring-fast);
+}
+
+.icon-button:hover:not(:disabled) {
+  background: var(--color-hover);
+  color: var(--color-ink);
+}
+
+/* Inputs */
+input[type='text'],
+input[type='number'],
+input[type='search'] {
+  min-width: 0;
+  width: 100%;
+  height: var(--control);
+  border: 1px solid var(--color-outline);
+  background: var(--color-field);
+  color: var(--color-ink);
+  border-radius: var(--radius-control);
+  padding: 0 var(--space-3);
+}
+
+input:hover:not(:disabled) {
+  border-color: var(--color-ink);
+}
+
+input:focus {
+  border-color: var(--color-focus);
+}
+
+input:disabled {
+  border-color: var(--color-rule);
+  background: var(--color-inset);
+  color: var(--color-muted);
+}
+
+/* Status pills */
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: var(--radius-full);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+.pill-ok {
+  background: var(--color-saved);
+  color: var(--color-success);
+}
+
+.pill-warn {
+  background: var(--color-alert-fill);
+  color: var(--color-alert-fill-ink);
+}
+
+.pill-error {
+  background: var(--color-error-surface);
+  color: var(--color-error-ink);
+}
+
+.pill-neutral {
+  background: var(--color-inset);
+  color: var(--color-muted);
+}
+
+.pill-readonly {
+  background: var(--color-saved);
+  color: var(--color-tonal-ink);
+}
+
+@keyframes pulse-odd {
+  from {
+    opacity: 0.5;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(3.4);
+  }
+}
+
+@keyframes pulse-even {
+  from {
+    opacity: 0.5;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(3.4);
+  }
+}
+
+@keyframes badge-tick {
+  from {
+    scale: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}

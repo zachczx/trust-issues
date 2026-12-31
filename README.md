@@ -1,0 +1,32 @@
+# Trust Issues
+
+A strictly read-only Windows desktop media backup integrity auditor written in **Rust (Tauri v2)** with a **Svelte 5** UI inspired by [Little Taps](https://github.com/zachczx/little-taps) (Material 3 Tonal Spot `#1d5c49` + Windows 11 Mica).
+
+Because you don't truly know your backup is healthy until you check it—without touching a single byte.
+
+## Safety Guarantees
+
+- **Zero destructive operations:** No delete, move, rename, overwrite, or repair commands exist; Tauri capabilities allow only folder open & CSV save dialogs.
+- **Read-only archive access:** Backup files are only opened read-only; previews render via a confined `preview://` custom protocol in memory.
+- **External state:** SQLite audit history & resume checkpoints live in `%LOCALAPPDATA%\trust-issues\audit.db`. CSV exports refuse to save inside the backup folder.
+- **HDD-safe concurrency:** Defaults to 2 sequential workers in deterministic folder order (adjustable 1–8).
+
+## Audit Tiers
+
+- **Structure (Tier 1):** 0-byte, suspiciously tiny media, null/all-zero sampling, JPEG `FF D8`/`FF D9` (Motion Photo aware), PNG + `IEND`, ISO BMFF `ftyp`/`moov`/`mdat` box walk (`.mp4`/`.mov`/`.insv`/`.heic`), MKV/EBML, TIFF/RAW headers, and non-media file flagging.
+- **Photos + Probes (Tier 2):** Everything in Tier 1 + full in-process Rust pixel decode (`image` / `zune-jpeg`) for JPG/PNG/GIF/TIFF/WebP, ImageMagick check for HEIC/RAW, plus `ffprobe` validation & `ffmpeg` first-1s / last-1.5s decode (ignoring Insta360 `.insv` custom data streams).
+- **Deep Video (Tier 3):** Everything in Tier 2 + full-stream `ffmpeg` decode across entire video files.
+
+## Build & Run
+
+```powershell
+# 1. Build Svelte frontend
+cd frontend
+pnpm install
+pnpm build
+
+# 2. Build native Tauri v2 desktop binary
+cd ..\src-tauri
+cargo build --release
+# Runs: src-tauri\target\release\trust-issues.exe
+```

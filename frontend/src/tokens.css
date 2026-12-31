@@ -1,0 +1,187 @@
+/* A Material 3 Tonal Spot scheme generated from #1d5c49 — from Little Taps. */
+:root {
+  color-scheme: light;
+  --font-ui: 'Google Sans Flex Variable', 'Segoe UI', system-ui, sans-serif;
+  --font-round: 'ROND' 100;
+  --font-data: 'IBM Plex Mono', 'Cascadia Mono', monospace;
+
+  --color-canvas: #ebedeb;
+  --color-paper: #ffffff;
+  --color-sheet: #ffffff;
+  --color-field: #ffffff;
+  --color-inset: #e6e8e6;
+  --color-inset-hover: #dfe2e0;
+  --color-hatch: color-mix(in srgb, var(--color-outline) 25%, var(--color-inset));
+
+  --color-saved: #e5f1eb;
+  --color-heat: #97d0b8;
+  --color-slot: #ffe9c4;
+  --color-slot-edge: #d9922a;
+  --color-slot-ink: #5d4200;
+  --color-tally: #ffcf7c;
+  --color-tally-ink: #412d00;
+  --color-chosen: #ffffff;
+  --color-hover: color-mix(in srgb, var(--color-ink) 7%, transparent);
+
+  --color-ink: #1a1c1b;
+  --color-muted: #434846;
+  --color-subtle: #5b615e;
+  --color-outline: #747976;
+  --color-rule: #c3c8c5;
+  --color-rule-subtle: #e0e3e1;
+  --color-edge: #dcdfdd;
+
+  --color-action: #176b53;
+  --color-action-hover: #2a7761;
+  --color-action-ink: #ffffff;
+  --color-run: #176b53;
+  --color-run-ink: #ffffff;
+  --color-secondary: #4c635a;
+  --color-tonal: #cee9dc;
+  --color-tonal-hover: #c2ddd0;
+  --color-tonal-ink: #344c42;
+
+  --color-alert: #7b5800;
+  --color-alert-fill: #ffdea5;
+  --color-alert-fill-ink: #412d00;
+  --color-error: #ba1a1a;
+  --color-on-error: #ffffff;
+  --color-success: #176b53;
+  --color-new: #0b57d0;
+  --color-new-ink: #ffffff;
+
+  --color-warn-surface: #ffdea5;
+  --color-warn-soft: #ffefd7;
+  --color-warn-ink: #412d00;
+  --color-warn-muted: #5d4200;
+  --color-error-surface: #ffdad6;
+  --color-error-ink: #93000a;
+  --color-focus: var(--color-secondary);
+
+  --color-scrim: #00000052;
+  --color-scrim-light: #00000024;
+  --color-acrylic: color-mix(in srgb, var(--color-sheet) 82%, transparent);
+  --acrylic-blur: blur(30px) saturate(1.4);
+  --color-toast: #2f3130;
+  --color-toast-ink: #f0f1ef;
+
+  --shadow-sheet: 0 1px 2px #1a1c1b0f;
+  --shadow-chosen: 0 1px 2px #1a1c1b29;
+  --shadow-overlay: 0 24px 56px -18px #00000059;
+  --shadow-float: 0 12px 28px -10px #00000047;
+
+  --text-tally: 40px;
+  --text-hero: 32px;
+  --text-title: 24px;
+  --text-card: 16px;
+  --text-body: 14px;
+  --text-caption: 12px;
+
+  --ease-move: cubic-bezier(0.2, 0, 0, 1);
+  --spring-fast: 260ms
+    linear(
+      0, 0.117, 0.344, 0.57, 0.749, 0.873, 0.949, 0.99, 1.009, 1.015, 1.014,
+      1.011, 1.008, 1.005, 1.002, 1.001, 1
+    );
+  --spring: 620ms
+    linear(
+      0, 0.12, 0.372, 0.638, 0.853, 0.997, 1.071, 1.094, 1.086, 1.063, 1.038,
+      1.016, 1.002, 0.994, 0.991, 0.992, 0.994, 0.996, 0.998, 1, 1
+    );
+
+  --control: 32px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+
+  --radius-pane: 20px;
+  --radius-card: 14px;
+  --radius-control: 10px;
+  --radius-cell: 8px;
+  --radius-button: 24px;
+  --radius-pressed: 8px;
+  --radius-full: 999px;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --color-canvas: #0d0f0e;
+  --color-paper: #191c1b;
+  --color-field: #191c1b;
+  --color-sheet: #1d201f;
+  --color-inset: #272a29;
+  --color-inset-hover: #323534;
+  --color-ink: #e1e3e1;
+  --color-muted: #c3c8c5;
+  --color-subtle: #9da3a0;
+  --color-outline: #8d9290;
+  --color-rule: #434846;
+  --color-rule-subtle: #323534;
+  --color-edge: #2a2e2c;
+  --color-saved: #20302a;
+  --color-heat: #2b5f4d;
+  --color-slot: #403113;
+  --color-slot-edge: #c08a30;
+  --color-slot-ink: #ffdea5;
+  --color-tally: #f2bd5b;
+  --color-tally-ink: #3a2800;
+  --color-chosen: #373c3a;
+  --color-action: #89d6b9;
+  --color-action-hover: #7ec9ae;
+  --color-action-ink: #00382a;
+  --color-run: #00513e;
+  --color-run-ink: #a4f2d4;
+  --color-secondary: #b2ccc0;
+  --color-tonal: #344c42;
+  --color-tonal-hover: #40594e;
+  --color-tonal-ink: #cee9dc;
+  --color-alert: #f6be48;
+  --color-alert-fill: #4b390f;
+  --color-alert-fill-ink: #ffdea5;
+  --color-error: #ffb4ab;
+  --color-on-error: #690005;
+  --color-success: #89d6b9;
+  --color-new: #a8c7fa;
+  --color-new-ink: #062e6f;
+  --color-warn-surface: #4b390f;
+  --color-warn-soft: #412d00;
+  --color-warn-ink: #ffdea5;
+  --color-warn-muted: #ffdea5;
+  --color-error-surface: #741c18;
+  --color-error-ink: #ffdad6;
+  --color-scrim: #0000008c;
+  --color-scrim-light: #00000057;
+  --color-toast: #e1e3e1;
+  --color-toast-ink: #2f3130;
+  --shadow-sheet: none;
+  --shadow-chosen: none;
+  --shadow-overlay: 0 26px 60px -18px #000000cc;
+  --shadow-float: 0 14px 32px -10px #000000b8;
+}
+
+/* Windows 11 dark Mica is lighter than #0d0f0e, so surfaces step up a tone. */
+:root[data-mica][data-theme='dark'] {
+  --color-paper: #2a2d2c;
+  --color-field: #2a2d2c;
+  --color-sheet: #2f3231;
+  --color-inset: #373b39;
+  --color-inset-hover: #424644;
+  --color-saved: #30443c;
+  --color-heat: #2f6751;
+  --color-slot: #4f4020;
+  --color-chosen: #4a4f4c;
+  --color-edge: #3b403d;
+  --color-subtle: #a9afac;
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  :root {
+    --color-acrylic: var(--color-sheet);
+    --acrylic-blur: none;
+  }
+}

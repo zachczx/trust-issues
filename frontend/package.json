@@ -1,0 +1,23 @@
+{
+  "name": "trust-issues-ui",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "check": "svelte-check --fail-on-warnings"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.4.0",
+    "@tauri-apps/plugin-dialog": "^2.2.0"
+  },
+  "devDependencies": {
+    "@fontsource-variable/google-sans-flex": "^5.3.5",
+    "@fontsource/ibm-plex-mono": "^5.3.2",
+    "@sveltejs/vite-plugin-svelte": "^5.0.3",
+    "svelte": "^5.25.0",
+    "svelte-check": "^4.1.4",
+    "typescript": "^5.8.0",
+    "vite": "^6.2.0"
+  }
+}
