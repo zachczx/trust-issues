@@ -770,7 +770,7 @@
           {#if snapshot.running}
             {tierLabel(snapshot.tier)}
           {:else if activeRun}
-            {activeRun.status}
+            {{ completed: 'Finished', stopped: 'Paused' }[activeRun.status] ?? 'Not finished'}
           {:else}
             Idle
           {/if}

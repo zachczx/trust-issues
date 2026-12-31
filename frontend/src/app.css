@@ -369,7 +369,6 @@ dialog::backdrop {
   }
 
   .progress-fill,
-  .fc-bar-fill,
   .bar span span {
     forced-color-adjust: none;
     background: Highlight;

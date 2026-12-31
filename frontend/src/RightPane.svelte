@@ -11,6 +11,7 @@
     statusLabel,
     tierLabel,
   } from './format.js';
+  import { verdict } from './summary.js';
 
   let {
     activeTab,
@@ -99,7 +100,7 @@
               <div class="progress-fill" style={`width: ${pct}%`}></div>
             </div>
             <div class="progress-text">
-              <span>{tierLabel(running ? snapshot.tier : activeRun?.tier)}</span>
+              <span>{formatBytes(running ? snapshot.bytes_scanned : activeRun?.bytes_scanned)} read</span>
               <strong>{formatNumber(running ? snapshot.checked_files : activeRun?.checked_files)} / {formatNumber(running ? snapshot.total_files : activeRun?.total_files)}</strong>
             </div>
           </div>
@@ -257,26 +258,15 @@
           >
             <button type="button" class="hist-main" onclick={() => onSelectRun(run.id)}>
               <div class="hist-top">
-                <span class="hist-tier">{tierLabel(run.tier)}</span>
-                <span class={`pill pill-${run.error_count > 0 ? 'error' : run.unverified_count > 0 ? 'unverified' : run.warn_count > 0 ? 'warn' : run.status === 'completed' && run.checked_files > 0 ? 'ok' : 'neutral'}`}>
-                  {run.status}
-                </span>
+                <span class="hist-dot" data-tone={verdict(run).tone} aria-hidden="true"></span>
+                <span class="hist-result">{verdict(run).text}</span>
               </div>
               <div class="hist-meta tabular">
                 <span>{formatDateTime(run.started_at)}</span>
-                <span>{formatNumber(run.checked_files)} / {formatNumber(run.total_files)}</span>
+                <span>{tierLabel(run.tier)}</span>
+                <span>{formatNumber(run.checked_files)} files</span>
               </div>
-              <div class="hist-counts tabular">
-                <span>{formatNumber(run.ok_count)} ok</span>
-                <span>·</span>
-                <span>{formatNumber(run.warn_count)} warn</span>
-                <span>·</span>
-                <span>{formatNumber(run.error_count)} err</span>
-                {#if run.unverified_count > 0}
-                  <span>·</span>
-                  <span>{formatNumber(run.unverified_count)} not fully checked</span>
-                {/if}
-              </div>
+              <div class="hist-root path-text" title={run.target_root}>{run.target_root}</div>
             </button>
             {#if run.status === 'stopped' && run.checked_files < run.total_files && !running}
               <button type="button" class="button secondary compact hist-resume" onclick={() => onResumeRun(run.id)}>
@@ -667,7 +657,8 @@
   }
 
   .hist-card.current {
-    border-color: var(--color-action);
+    border-color: transparent;
+    box-shadow: inset 0 0 0 2px var(--color-action);
   }
 
   .hist-main {
@@ -681,25 +672,51 @@
   .hist-top {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 8px;
+    gap: var(--space-2);
   }
 
-  .hist-tier {
+  .hist-dot {
+    flex: none;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--color-outline);
+  }
+
+  .hist-dot[data-tone='settled'] {
+    background: var(--color-action);
+  }
+
+  .hist-dot[data-tone='warn'] {
+    background: var(--color-slot-edge);
+  }
+
+  .hist-dot[data-tone='error'] {
+    background: var(--color-error);
+  }
+
+  .hist-result {
     font-weight: 500;
   }
 
   .hist-meta,
-  .hist-counts {
-    display: flex;
-    gap: 8px;
-    justify-content: space-between;
-    font-size: var(--text-caption);
+  .hist-root {
+    padding-left: var(--space-4);
     color: var(--color-subtle);
+    font-size: var(--text-caption);
+    line-height: 16px;
   }
 
-  .hist-counts {
-    justify-content: flex-start;
+  .hist-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 var(--space-3);
+  }
+
+  .hist-root {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .hist-resume {
