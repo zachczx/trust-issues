@@ -14,8 +14,14 @@ Because you don't truly know your backup is healthy until you check it—without
 ## Audit Tiers
 
 - **Structure (Tier 1):** 0-byte, suspiciously tiny media, null/all-zero sampling, JPEG `FF D8`/`FF D9` (Motion Photo aware), PNG + `IEND`, ISO BMFF `ftyp`/`moov`/`mdat` box walk (`.mp4`/`.mov`/`.insv`/`.heic`), MKV/EBML, TIFF/RAW headers, and non-media file flagging.
-- **Photos + Probes (Tier 2):** Everything in Tier 1 + full in-process Rust pixel decode (`image` / `zune-jpeg`) for JPG/PNG/GIF/TIFF/WebP, ImageMagick check for HEIC/RAW, plus `ffprobe` validation & `ffmpeg` first-1s / last-1.5s decode (ignoring Insta360 `.insv` custom data streams).
+- **Photos + Probes (Tier 2):** Everything in Tier 1 + full in-process Rust pixel decode (`image` / `zune-jpeg`) for JPG/PNG/GIF/TIFF/WebP/BMP/TGA/ICO/PNM, ImageMagick check for the other images below, plus `ffprobe` validation & `ffmpeg` first-1s / last-1.5s decode (ignoring Insta360 `.insv` custom data streams).
 - **Deep Video (Tier 3):** Everything in Tier 2 + full-stream `ffmpeg` decode across entire video files.
+
+## Image Formats
+
+- **Built in:** JPEG (also `.jfif`, `.mpo`, `.insp`), PNG, GIF, TIFF, WebP, BMP, TGA, ICO and PPM/PGM/PBM.
+- **With ImageMagick:** HEIC, AVIF, JPEG XL, JPEG 2000, Photoshop (`.psd`, `.psb`), GIMP, OpenEXR, HDR, DDS, PCX and camera RAW, such as DNG, CR2, CR3, NEF, ARW, RAF, ORF, RW2, PEF and SRW. Without it these are reported as not fully checked.
+- **What can be missed:** files that are cut short are nearly always found. Damage in the middle is found in JPEG, PNG and most compressed RAW files, but often not in uncompressed ones such as BMP, TIFF, PSD, ORF, RAF and RW2, or in CR3. Sigma X3F cannot be read by current ImageMagick versions, so it is reported as not fully checked.
 
 ## Results
 

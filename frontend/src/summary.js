@@ -48,11 +48,12 @@ export function canPreview(finding) {
   );
 }
 
-const drawn = ['.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp'];
+const drawn =
+  /^\.(jpe?g|jpe|jfif|jif|mpo|insp|a?png|gif|webp|bmp|dib|avifs?)$/;
 
 // Pictures the window draws by itself. The others need a tool to run for each.
 export function isDrawn(finding) {
-  return canPreview(finding) && drawn.includes(finding.ext);
+  return canPreview(finding) && drawn.test(finding.ext);
 }
 
 const order = ['error', 'unverified', 'warn'];

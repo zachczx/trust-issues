@@ -7,7 +7,7 @@ mod test_files;
 use crate::db::{AppSettings, Database, FindingsPage, FindingsQuery, FolderProgress, RunLogEntry, RunRecord};
 use crate::media::{
     AuditTier, ToolAvailability, classify_ext, detect_magic, hex_prefix, hex_suffix, read_slice,
-    run_tool_output,
+    run_tool_output, usual_ext,
 };
 use crate::runner::{ActiveSnapshot, ArchiveInventory, AuditEvent, AuditRunner};
 use serde::{Deserialize, Serialize};
@@ -398,10 +398,10 @@ fn handle_preview_protocol(
     let tools = &state.runner.tools;
 
     if media_kind == "photo"
-        && matches!(ext.as_str(), ".jpg" | ".jpeg" | ".png" | ".gif" | ".webp" | ".bmp")
+        && matches!(usual_ext(&ext), ".jpg" | ".png" | ".gif" | ".webp" | ".bmp" | ".avif")
     {
         if let Ok(bytes) = std::fs::read(&canon) {
-            let mime = mime_guess::from_path(&canon).first_or_octet_stream();
+            let mime = mime_guess::from_ext(&usual_ext(&ext)[1..]).first_or_octet_stream();
             return tauri::http::Response::builder()
                 .status(200)
                 .header("Content-Type", mime.as_ref())
@@ -412,7 +412,8 @@ fn handle_preview_protocol(
     }
 
     if media_kind == "photo" && tools.magick {
-        let p = canon.to_string_lossy().to_string();
+        // The first picture of a file that has several, such as the layers of a PSD.
+        let p = format!("{}[0]", canon.to_string_lossy());
         if let Ok(out) = run_tool_output("magick", &[&p, "-auto-orient", "-resize", "1600x1600>", "jpeg:-"]) {
             if out.status.success() && !out.stdout.is_empty() {
                 return tauri::http::Response::builder()

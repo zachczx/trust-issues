@@ -20,7 +20,7 @@ rusqlite = { version = "0.32", features = ["bundled"] }
 walkdir = "2"
 rayon = "1"
 chrono = { version = "0.4", features = ["serde"] }
-image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "tiff", "webp"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "tiff", "webp", "bmp", "ico", "pnm", "tga"] }
 zune-jpeg = "0.5"
 zune-core = "0.5"
 mime_guess = "2"

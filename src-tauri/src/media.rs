@@ -198,10 +198,35 @@ fn run_tool(
     })
 }
 
-pub fn classify_ext(ext: &str) -> &'static str {
+/// Camera RAW files, which ImageMagick reads.
+const RAW_EXTS: [&str; 28] = [
+    ".3fr", ".arw", ".cr2", ".cr3", ".crw", ".dcr", ".dng", ".erf", ".fff", ".iiq", ".k25", ".kdc",
+    ".mdc", ".mef", ".mos", ".mrw", ".nef", ".nrw", ".orf", ".pef", ".raf", ".raw", ".rw2", ".rwl",
+    ".sr2", ".srf", ".srw", ".x3f",
+];
+
+/// The usual extension of a format that goes by several.
+pub fn usual_ext(ext: &str) -> &str {
     match ext {
-        ".jpg" | ".jpeg" | ".png" | ".gif" | ".tif" | ".tiff" | ".heic" | ".heif" | ".webp"
-        | ".arw" | ".cr2" | ".nef" | ".dng" | ".bmp" => "photo",
+        ".jpeg" | ".jpe" | ".jfif" | ".jif" | ".mpo" | ".insp" => ".jpg",
+        ".apng" => ".png",
+        ".tiff" => ".tif",
+        ".heif" | ".hif" | ".heics" | ".heifs" => ".heic",
+        ".avifs" => ".avif",
+        ".dib" => ".bmp",
+        ".ppm" | ".pgm" | ".pbm" | ".pam" => ".pnm",
+        ".j2k" | ".j2c" | ".jpf" | ".jpx" | ".jpm" => ".jp2",
+        ".psb" => ".psd",
+        _ => ext,
+    }
+}
+
+pub fn classify_ext(ext: &str) -> &'static str {
+    match usual_ext(ext) {
+        ".jpg" | ".png" | ".gif" | ".tif" | ".heic" | ".avif" | ".webp" | ".bmp" | ".tga"
+        | ".ico" | ".pnm" | ".jxl" | ".jp2" | ".psd" | ".xcf" | ".exr" | ".hdr" | ".dds"
+        | ".pcx" => "photo",
+        raw if RAW_EXTS.contains(&raw) => "photo",
         ".mp4" | ".mov" | ".insv" | ".mkv" | ".avi" | ".m4v" | ".mts" | ".webm" => "video",
         _ => "other",
     }
@@ -381,13 +406,16 @@ pub fn check_file(path: &Path, ext: &str, size_bytes: u64, cfg: &CheckConfig) ->
 }
 
 fn check_tier1(file: &mut File, ext: &str, size_bytes: u64, head: &[u8]) -> CheckResult {
-    match ext {
-        ".jpg" | ".jpeg" => check_jpeg_tier1(file, size_bytes, head),
+    match usual_ext(ext) {
+        ".jpg" => check_jpeg_tier1(file, size_bytes, head),
         ".png" => check_png_tier1(file, size_bytes, head),
         ".gif" => check_gif_tier1(file, size_bytes, head),
-        ".tif" | ".tiff" | ".arw" => check_tiff_tier1(head, ext),
+        ".tif" | ".arw" | ".cr2" | ".dng" | ".nef" | ".nrw" | ".pef" | ".srw" => {
+            check_tiff_tier1(head, ext)
+        }
         ".mp4" | ".mov" | ".insv" | ".m4v" => check_isobmff_video_tier1(file, size_bytes, head, ext),
-        ".heic" | ".heif" => check_heic_tier1(file, size_bytes, head),
+        ".heic" | ".avif" => check_heic_tier1(file, size_bytes, head),
+        ".psd" => check_psd_tier1(file, size_bytes, head),
         ".mkv" | ".webm" => check_mkv_tier1(head),
         ".webp" => {
             if head.len() >= 12 && &head[0..4] == b"RIFF" && &head[8..12] == b"WEBP" {
@@ -396,8 +424,101 @@ fn check_tier1(file: &mut File, ext: &str, size_bytes: u64, head: &[u8]) -> Chec
                 CheckResult::error("bad_header", "Invalid WebP RIFF header", json!({ "detected": detect_magic(head) }))
             }
         }
-        _ => CheckResult::ok("ok", "Readable file", json!({ "detected": detect_magic(head) })),
+        _ => {
+            let detected = detect_magic(head);
+            let expected: &[&[u8]] = match usual_ext(ext) {
+                ".bmp" => &[b"BM"],
+                ".dds" => &[b"DDS "],
+                ".exr" => &[&[0x76, 0x2F, 0x31, 0x01]],
+                ".hdr" => &[b"#?"],
+                ".jp2" => &[b"\0\0\0\x0CjP  ", &[0xFF, 0x4F, 0xFF, 0x51]],
+                ".jxl" => &[&[0xFF, 0x0A], b"\0\0\0\x0CJXL "],
+                ".raf" => &[b"FUJIFILM"],
+                ".xcf" => &[b"gimp xcf"],
+                _ => &[],
+            };
+            let wrong = if usual_ext(ext) == ".cr3" {
+                head.get(4..8) != Some(b"ftyp")
+            } else if expected.is_empty() {
+                // These have no fixed start, but they never look like one of the others.
+                ["JPEG", "PNG", "GIF", "HTML text", "PDF", "ZIP archive"].contains(&detected)
+            } else {
+                !expected.iter().any(|start| head.starts_with(start))
+            };
+            if wrong {
+                return CheckResult::error(
+                    "bad_header",
+                    format!("Invalid {ext} header (looks like {detected})"),
+                    json!({ "detected": detected, "head_hex": hex_prefix(head, 16) }),
+                );
+            }
+            CheckResult::ok("ok", format!("Readable {ext} file"), json!({ "detected": detected }))
+        }
     }
+}
+
+/// Photoshop files say how long each of their parts is. ImageMagick fills in what
+/// is missing from a file cut short, so that is found here.
+fn check_psd_tier1(file: &mut File, size_bytes: u64, head: &[u8]) -> CheckResult {
+    if head.len() < 26 || &head[0..4] != b"8BPS" {
+        return CheckResult::error(
+            "bad_header",
+            format!("Invalid Photoshop header (looks like {})", detect_magic(head)),
+            json!({ "detected": detect_magic(head) }),
+        );
+    }
+    match psd_missing_bytes(file, size_bytes, head) {
+        Ok(0) => CheckResult::ok("ok", "Valid Photoshop file structure", json!({ "format": "psd" })),
+        Ok(missing) => CheckResult::error(
+            "truncated_psd",
+            format!("Photoshop file is cut short by at least {missing} bytes"),
+            json!({ "missing_bytes": missing }),
+        ),
+        Err(e) => CheckResult::error(
+            "io_error",
+            format!("Read error inside the file: {e}"),
+            json!({}),
+        ),
+    }
+}
+
+fn psd_missing_bytes(file: &mut File, size_bytes: u64, head: &[u8]) -> std::io::Result<u64> {
+    let number = |bytes: &[u8]| bytes.iter().fold(0u64, |n, &b| n << 8 | b as u64);
+    let big = number(&head[4..6]) == 2;
+    let rows = number(&head[12..14]) * number(&head[14..18]);
+    let row_bytes = (number(&head[18..22]) * number(&head[22..24])).div_ceil(8);
+
+    // The colour table, the resources and the layers, each after its own length.
+    let mut at = 26u64;
+    for len_bytes in [4, 4, if big { 8 } else { 4 }] {
+        if at + len_bytes > size_bytes {
+            return Ok(at + len_bytes - size_bytes);
+        }
+        let len = number(&read_slice(file, at, len_bytes as usize)?);
+        at = at.saturating_add(len_bytes).saturating_add(len);
+    }
+    if at.saturating_add(2) > size_bytes {
+        return Ok(at.saturating_add(2) - size_bytes);
+    }
+    // Then the whole picture, plain or with the packed length of every row before it.
+    let packing = number(&read_slice(file, at, 2)?);
+    at += 2;
+    let end = match packing {
+        0 => at.saturating_add(rows.saturating_mul(row_bytes)),
+        1 => {
+            let count_bytes = if big { 4 } else { 2 };
+            let counts = at.saturating_add(rows.saturating_mul(count_bytes));
+            if counts > size_bytes {
+                counts
+            } else {
+                read_slice(file, at, (counts - at) as usize)?
+                    .chunks(count_bytes as usize)
+                    .fold(counts, |end, len| end.saturating_add(number(len)))
+            }
+        }
+        _ => at,
+    };
+    Ok(end.saturating_sub(size_bytes))
 }
 
 fn check_jpeg_tier1(file: &mut File, size_bytes: u64, head: &[u8]) -> CheckResult {
@@ -441,6 +562,15 @@ fn check_jpeg_tier1(file: &mut File, size_bytes: u64, head: &[u8]) -> CheckResul
             "ok",
             "Valid JPEG (Motion Photo with embedded video trailer)",
             json!({ "format": "jpeg", "motion_photo": true }),
+        );
+    }
+
+    // Insta360 photos (.insp) end with sensor data that closes with this text.
+    if contains_subslice(&tail, b"8db42d694ccc418790edff439fe026bf") {
+        return CheckResult::ok(
+            "ok",
+            "Valid JPEG (Insta360 photo with sensor data after it)",
+            json!({ "format": "jpeg", "insta360": true }),
         );
     }
 
@@ -655,26 +785,26 @@ fn check_heic_tier1(file: &mut File, size_bytes: u64, head: &[u8]) -> CheckResul
             if !has_ftyp {
                 return CheckResult::error(
                     "bad_header",
-                    format!("Invalid HEIC container (looks like {})", detect_magic(head)),
+                    format!("Invalid HEIC/AVIF container (looks like {})", detect_magic(head)),
                     json!({ "detected": detect_magic(head) }),
                 );
             }
             if truncated || !has_meta {
                 return CheckResult::error(
                     "truncated_heic",
-                    format!("HEIC container truncated or missing 'meta' box (brand: {brand})"),
+                    format!("HEIC/AVIF container truncated or missing 'meta' box (brand: {brand})"),
                     json!({ "brand": brand, "boxes": boxes, "truncated": truncated }),
                 );
             }
             CheckResult::ok(
                 "ok",
-                format!("Valid HEIC container ({brand})"),
+                format!("Valid HEIC/AVIF container ({brand})"),
                 json!({ "brand": brand, "boxes": boxes }),
             )
         }
         Err(reason) => CheckResult::error(
             "bad_container",
-            format!("Broken HEIC container: {reason}"),
+            format!("Broken HEIC/AVIF container: {reason}"),
             json!({ "detected": detect_magic(head) }),
         ),
     }
@@ -723,9 +853,10 @@ fn check_jpeg_pixels(path: &Path) -> CheckResult {
 }
 
 fn check_photo_tier2(path: &Path, ext: &str, cfg: &CheckConfig, t1: CheckResult) -> CheckResult {
+    let ext = usual_ext(ext);
     match ext {
-        ".jpg" | ".jpeg" => check_jpeg_pixels(path),
-        ".png" | ".gif" | ".tif" | ".tiff" | ".webp" | ".bmp" => match image::open(path) {
+        ".jpg" => check_jpeg_pixels(path),
+        ".png" | ".gif" | ".tif" | ".webp" | ".bmp" | ".tga" | ".ico" | ".pnm" => match open_image(path, ext) {
             Ok(img) => {
                 let (w, h) = (img.width(), img.height());
                 if w == 0 || h == 0 {
@@ -747,6 +878,10 @@ fn check_photo_tier2(path: &Path, ext: &str, cfg: &CheckConfig, t1: CheckResult)
                     json!({ "width": w, "height": h, "detects_pixel_damage": ext == ".png" }),
                 )
             }
+            // ImageMagick knows more kinds of these, such as a TIFF in CMYK.
+            Err(image::ImageError::Unsupported(_) | image::ImageError::Limits(_)) if cfg.tools.magick => {
+                check_with_magick(path)
+            }
             Err(e @ (image::ImageError::Unsupported(_) | image::ImageError::Limits(_))) => {
                 CheckResult::unverified(
                     "unsupported_format",
@@ -760,29 +895,10 @@ fn check_photo_tier2(path: &Path, ext: &str, cfg: &CheckConfig, t1: CheckResult)
                 json!({ "error": e.to_string(), "tier1_code": t1.code }),
             ),
         },
-        ".heic" | ".heif" | ".arw" | ".cr2" | ".nef" | ".dng" => {
+        _ if cfg.tools.magick => check_with_magick(path),
+        ".heic" | ".avif" => {
             let p = path.to_string_lossy();
-            if cfg.tools.magick {
-                match run_tool_output("magick", &["identify", "-regard-warnings", "-format", "%w %h %m", &p]) {
-                    Ok(out) if out.status.success() => {
-                        let txt = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                        CheckResult::ok(
-                            "ok",
-                            format!("ImageMagick decode OK ({txt})"),
-                            json!({ "identify": txt }),
-                        )
-                    }
-                    Ok(out) => {
-                        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                        CheckResult::error(
-                            "decode_error",
-                            format!("ImageMagick check failed: {}", first_line(&err)),
-                            json!({ "stderr": err }),
-                        )
-                    }
-                    Err(e) => tool_failed("ImageMagick", &e),
-                }
-            } else if cfg.tools.ffmpeg {
+            if cfg.tools.ffmpeg {
                 match run_tool_output("ffmpeg", &["-v", "error", "-i", &p, "-frames:v", "1", "-f", "null", "-"]) {
                     Ok(out) if out.status.success() => {
                         CheckResult::ok("ok", "FFmpeg single-frame decode OK", json!({}))
@@ -797,7 +913,62 @@ fn check_photo_tier2(path: &Path, ext: &str, cfg: &CheckConfig, t1: CheckResult)
                 tool_missing("ImageMagick or ffmpeg")
             }
         }
-        _ => t1,
+        _ => tool_missing("ImageMagick"),
+    }
+}
+
+/// Opens a picture as what its extension says, since some formats cannot be told
+/// apart by their contents.
+fn open_image(path: &Path, usual_ext: &str) -> image::ImageResult<image::DynamicImage> {
+    use image::ImageFormat::*;
+    let format = match usual_ext {
+        ".png" => Png,
+        ".gif" => Gif,
+        ".tif" => Tiff,
+        ".webp" => WebP,
+        ".bmp" => Bmp,
+        ".tga" => Tga,
+        ".ico" => Ico,
+        _ => Pnm,
+    };
+    let mut reader = image::ImageReader::open(path)?;
+    reader.set_format(format);
+    reader.decode()
+}
+
+/// Decodes a picture with ImageMagick, which reads all of it and with
+/// `-regard-warnings` fails on damage that it could work around.
+fn check_with_magick(path: &Path) -> CheckResult {
+    let p = path.to_string_lossy();
+    match run_tool_output("magick", &["identify", "-regard-warnings", "-format", "%w %h %m\n", &p]) {
+        Ok(out) if out.status.success() => {
+            let all = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            CheckResult::ok(
+                "ok",
+                format!(
+                    "ImageMagick decode OK ({}); some damage inside the picture may not show",
+                    first_line(&all)
+                ),
+                json!({ "identify": all, "detects_pixel_damage": false }),
+            )
+        }
+        Ok(out) => {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            // It says this of cameras it does not know as well as of a file that is not RAW.
+            if err.contains("Unsupported file format") || err.contains("no decode delegate") {
+                return CheckResult::unverified(
+                    "unsupported_format",
+                    format!("ImageMagick cannot read this kind of image: {}", first_line(&err)),
+                    json!({ "stderr": err }),
+                );
+            }
+            CheckResult::error(
+                "decode_error",
+                format!("ImageMagick check failed: {}", first_line(&err)),
+                json!({ "stderr": err }),
+            )
+        }
+        Err(e) => tool_failed("ImageMagick", &e),
     }
 }
 
@@ -1124,6 +1295,57 @@ mod tests {
         assert_eq!(check("a.png", &good, AuditTier::Tier2, NO_TOOLS).status, "ok");
         let damaged = check("a.png", &blank_middle(good), AuditTier::Tier2, NO_TOOLS);
         assert_eq!(damaged.code, "decode_error");
+    }
+
+    #[test]
+    fn knows_the_images_an_archive_can_hold() {
+        for ext in [".jfif", ".avif", ".jxl", ".psd", ".tga", ".dng", ".cr3", ".raf", ".x3f"] {
+            assert_eq!(classify_ext(ext), "photo", "{ext}");
+        }
+        assert_eq!(classify_ext(".txt"), "other");
+
+        let damaged = blank_middle(noisy_jpeg());
+        assert_eq!(check("a.jfif", &damaged, AuditTier::Tier2, NO_TOOLS).status, "error");
+        for (name, format) in [
+            ("a.bmp", ImageFormat::Bmp),
+            ("a.tga", ImageFormat::Tga),
+            ("a.ppm", ImageFormat::Pnm),
+        ] {
+            let good = noisy(format);
+            let cut = &good[..good.len() / 2];
+            assert_eq!(check(name, &good, AuditTier::Tier2, NO_TOOLS).status, "ok", "{name}");
+            assert_eq!(check(name, cut, AuditTier::Tier2, NO_TOOLS).status, "error", "{name}");
+        }
+        // Nothing here can read these, and that is said.
+        let raw = check("a.x3f", &[7; 4096], AuditTier::Tier2, NO_TOOLS);
+        assert_eq!((raw.status.as_str(), raw.code.as_str()), ("unverified", "tool_missing"));
+        let page = check("a.orf", &b"<html>".repeat(400), AuditTier::Tier1, NO_TOOLS);
+        assert_eq!(page.code, "bad_header");
+    }
+
+    #[test]
+    fn finds_a_photoshop_file_that_is_cut_short() {
+        let (width, height, channels) = (60u32, 40u32, 3u16);
+        let mut start = b"8BPS\0\x01\0\0\0\0\0\0".to_vec();
+        start.extend(channels.to_be_bytes());
+        start.extend(height.to_be_bytes());
+        start.extend(width.to_be_bytes());
+        start.extend([0, 8, 0, 3]);
+        start.extend([0; 12]); // no colour table, resources or layers
+
+        let mut plain = start.clone();
+        plain.extend([0, 0]);
+        plain.extend(vec![9; 60 * 40 * 3]);
+        let mut packed = start;
+        packed.extend([0, 1]);
+        packed.extend([0u8, 20].repeat(40 * 3));
+        packed.extend(vec![9; 20 * 40 * 3]);
+        for file in [plain, packed] {
+            let tier1 = |data: &[u8]| check("a.psd", data, AuditTier::Tier1, NO_TOOLS);
+            assert_eq!(tier1(&file).status, "ok");
+            assert_eq!(tier1(&file[..file.len() - 1]).code, "truncated_psd");
+            assert_eq!(tier1(&file[..1500]).code, "truncated_psd");
+        }
     }
 
     #[test]
